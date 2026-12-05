@@ -11,6 +11,7 @@ internal object SettingsSupplementControls {
         binding.switchSupplementSports.isChecked = environment.supplementSportsEnabled
         binding.switchSupplementIptvOrg.isChecked = environment.supplementIptvOrgEnabled
         binding.switchSupplementFreeTv.isChecked = environment.supplementFreeTvEnabled
+        binding.switchSupplementGlobalFreeTv.isChecked = environment.supplementGlobalFreeTvEnabled
         binding.switchSupplementDuloCx.isChecked = environment.supplementDuloCxEnabled
         binding.switchSupplementNtvCx.isChecked = environment.supplementNtvCxEnabled
         binding.switchSupplementAdultSwim.isChecked = environment.supplementAdultSwimEnabled
@@ -18,6 +19,7 @@ internal object SettingsSupplementControls {
         binding.switchVodCatalogRelay.isChecked = environment.vodCatalogRelayEnabled
         SettingsImportModeUi.load(binding.iptvOrgImportMode, environment.supplementIptvOrgImportMode)
         SettingsImportModeUi.load(binding.freeTvImportMode, environment.supplementFreeTvImportMode)
+        SettingsImportModeUi.load(binding.globalFreeTvImportMode, environment.supplementGlobalFreeTvImportMode)
         SettingsImportModeUi.load(binding.duloCxImportMode, environment.supplementDuloCxImportMode)
         SettingsImportModeUi.load(binding.ntvCxImportMode, environment.supplementNtvCxImportMode)
         SettingsImportModeUi.load(binding.adultSwimImportMode, environment.supplementAdultSwimImportMode)
@@ -32,6 +34,7 @@ internal object SettingsSupplementControls {
         binding.switchSupplementSports.setOnCheckedChangeListener(visibilityListener)
         binding.switchSupplementIptvOrg.setOnCheckedChangeListener(visibilityListener)
         binding.switchSupplementFreeTv.setOnCheckedChangeListener(visibilityListener)
+        binding.switchSupplementGlobalFreeTv.setOnCheckedChangeListener(visibilityListener)
         binding.switchSupplementDuloCx.setOnCheckedChangeListener(visibilityListener)
         binding.switchSupplementNtvCx.setOnCheckedChangeListener(visibilityListener)
         binding.switchSupplementAdultSwim.setOnCheckedChangeListener(visibilityListener)
@@ -48,7 +51,11 @@ internal object SettingsSupplementControls {
             binding.switchSupplementSports.isChecked = checked
             binding.switchSupplementIptvOrg.isChecked = checked
             binding.switchSupplementFreeTv.isChecked = checked
-            binding.switchSupplementDuloCx.isChecked = checked
+            binding.switchSupplementGlobalFreeTv.isChecked = checked
+            // Keep retired dulo off when enabling all.
+            if (!checked) {
+                binding.switchSupplementDuloCx.isChecked = false
+            }
             binding.switchSupplementNtvCx.isChecked = checked
             binding.switchSupplementAdultSwim.isChecked = checked
             binding.switchSupplementTmdbMovies.isChecked = checked
@@ -62,6 +69,7 @@ internal object SettingsSupplementControls {
         environment.supplementSportsEnabled = binding.switchSupplementSports.isChecked
         environment.supplementIptvOrgEnabled = binding.switchSupplementIptvOrg.isChecked
         environment.supplementFreeTvEnabled = binding.switchSupplementFreeTv.isChecked
+        environment.supplementGlobalFreeTvEnabled = binding.switchSupplementGlobalFreeTv.isChecked
         environment.supplementDuloCxEnabled = binding.switchSupplementDuloCx.isChecked
         environment.supplementNtvCxEnabled = binding.switchSupplementNtvCx.isChecked
         environment.supplementAdultSwimEnabled = binding.switchSupplementAdultSwim.isChecked
@@ -69,6 +77,7 @@ internal object SettingsSupplementControls {
         environment.vodCatalogRelayEnabled = binding.switchVodCatalogRelay.isChecked
         environment.supplementIptvOrgImportMode = SettingsImportModeUi.read(binding.iptvOrgImportMode)
         environment.supplementFreeTvImportMode = SettingsImportModeUi.read(binding.freeTvImportMode)
+        environment.supplementGlobalFreeTvImportMode = SettingsImportModeUi.read(binding.globalFreeTvImportMode)
         environment.supplementDuloCxImportMode = SettingsImportModeUi.read(binding.duloCxImportMode)
         environment.supplementNtvCxImportMode = SettingsImportModeUi.read(binding.ntvCxImportMode)
         environment.supplementAdultSwimImportMode = SettingsImportModeUi.read(binding.adultSwimImportMode)
@@ -80,7 +89,7 @@ internal object SettingsSupplementControls {
         val allOn = binding.switchSupplementSports.isChecked &&
             binding.switchSupplementIptvOrg.isChecked &&
             binding.switchSupplementFreeTv.isChecked &&
-            binding.switchSupplementDuloCx.isChecked &&
+            binding.switchSupplementGlobalFreeTv.isChecked &&
             binding.switchSupplementNtvCx.isChecked &&
             binding.switchSupplementAdultSwim.isChecked &&
             binding.switchSupplementTmdbMovies.isChecked
@@ -93,6 +102,10 @@ internal object SettingsSupplementControls {
         binding.buttonIptvOrgPlaylists.visibility =
             if (binding.switchSupplementIptvOrg.isChecked) View.VISIBLE else View.GONE
         SettingsImportModeUi.setVisible(binding.freeTvImportMode, binding.switchSupplementFreeTv.isChecked)
+        SettingsImportModeUi.setVisible(
+            binding.globalFreeTvImportMode,
+            binding.switchSupplementGlobalFreeTv.isChecked,
+        )
         SettingsImportModeUi.setVisible(binding.duloCxImportMode, binding.switchSupplementDuloCx.isChecked)
         SettingsImportModeUi.setVisible(binding.ntvCxImportMode, binding.switchSupplementNtvCx.isChecked)
         SettingsImportModeUi.setVisible(binding.adultSwimImportMode, binding.switchSupplementAdultSwim.isChecked)

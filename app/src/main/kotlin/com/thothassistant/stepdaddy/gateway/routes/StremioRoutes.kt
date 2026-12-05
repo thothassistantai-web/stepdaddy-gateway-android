@@ -43,7 +43,7 @@ class StremioRoutes(
             version = addonVersion,
             name = addonName,
             description =
-                "Live TV from StepDaddy Gateway (DaddyLive, IPTV-org, Free-TV, Dulo, ntv.cx, Adult Swim)",
+                "Live TV from StepDaddy Gateway (DaddyLive, IPTV-org, Free-TV, Global Free TV, ntv.cx, Adult Swim)",
             logo = "https://www.stremio.com/website/stremio-logo-small.png",
             resources = listOf("catalog", "meta", "stream"),
             types = listOf("tv"),

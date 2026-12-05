@@ -86,8 +86,9 @@ object GatewayConfig {
      * Soft-serve window must cover at least one mirror attempt (~10s) so TiviMate polls
      * during a slow CDN refresh keep getting last-good MEDIA-SEQUENCE instead of blocking
      * on a hub walk that can 504 (ONN/FUSA spinner + stuck-frame storms).
+     * 20s also covers typical TiviMate zap gaps between nearby channels.
      */
-    const val LIVE_SOFT_SERVE_MS = 14_000L
+    const val LIVE_SOFT_SERVE_MS = 20_000L
     /** Soft stale-good window while mirrors are healthy (live segments expire quickly). */
     const val UPSTREAM_STALE_TTL_MS = 45_000L
     const val STALE_STREAM_TTL_MS = 45_000L
@@ -100,15 +101,16 @@ object GatewayConfig {
      * the m3u8 fetch is reserved via [M3U8_FETCH_TIMEOUT_MS] (NonCancellable) so hub burn
      * does not cancel the winning stream URL.
      */
-    const val DEFAULT_MIRROR_ATTEMPT_TIMEOUT_MS = 10_000L
+    /** Must cover watch HTML + dembed hub (≥HUB_PAGE) + reserved m3u8 fetch. */
+    const val DEFAULT_MIRROR_ATTEMPT_TIMEOUT_MS = 14_000L
     val MIRROR_ATTEMPT_TIMEOUT_MS: Long
         get() = RuntimeTuneRuntime.effective().mirrorAttemptTimeoutMs
     /**
-     * Per-hub / nested embed HTML fetch — fail fast on slow/dead daddy-url stubs.
-     * 3.5s covers live dlstreams/dlhd stream pages under ONN LTE jitter; 2s was cutting
-     * healthy hubs and aborting the mirror walk before dlstreams.st (FUSA 504 storms).
+     * Per-hub / nested embed HTML fetch. S21 Wi‑Fi to dembed often lands 2.8–5s for ~650KB
+     * pages; 3.5s cut healthy hubs and cascaded into mirror-dead / 502 storms. Also covers
+     * ONN LTE jitter that previously needed ≥3.5s for dlstreams/dlhd hubs.
      */
-    const val HUB_PAGE_TIMEOUT_MS = 3_500L
+    const val HUB_PAGE_TIMEOUT_MS = 6_000L
     /** Reserved budget to fetch the real m3u8 after `_econfig` / atob extraction. */
     const val M3U8_FETCH_TIMEOUT_MS = 3_500L
     /** Skip deprioritized hubs (nontongo / rippleplays / …) when remaining budget is low. */
@@ -186,7 +188,13 @@ object GatewayConfig {
     const val UPSTREAM_READ_TIMEOUT_SEC = 25L
     const val UPSTREAM_WRITE_TIMEOUT_SEC = 20L
     const val UPSTREAM_CALL_TIMEOUT_SEC = 35L
-    val PREWARM_CHANNEL_IDS = listOf("857", "51", "360")
+    /** Full prewarm set (higher-RAM sticks). Keep modest — each resolve hits CDN. */
+    val PREWARM_CHANNEL_IDS = listOf("51", "1", "70", "100", "333", "689", "794", "857", "360")
+    /**
+     * Memory-lite / ONN staggered prewarm. Smaller than [PREWARM_CHANNEL_IDS] so LMK
+     * survival stays intact while still seeding master-bind cache for common zaps.
+     */
+    val PREWARM_CHANNEL_IDS_LITE = listOf("51", "1", "333", "689", "794")
     val WATCHDOG_PROBE_CHANNEL_IDS = listOf("51", "857")
     /** Known-good channels for outage canary probes and poison-cascade ordering tests. */
     val CANARY_GOOD_CHANNEL_IDS = listOf("51", "857", "360")

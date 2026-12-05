@@ -156,6 +156,9 @@ internal object DashboardLoadProgressCalculator {
             if (supplement?.freeTvEnabled == true) {
                 add(sourceSlot("Free-TV", freeTvPercent(providers.freeTv, supplement)))
             }
+            if (supplement?.globalFreeTvEnabled == true) {
+                add(sourceSlot("Global Free TV", globalFreeTvPercent(providers.globalFreeTv, supplement)))
+            }
             if (supplement?.duloCxEnabled == true) {
                 add(sourceSlot("Dulo Live", duloCxPercent(providers.duloCx, supplement)))
             }
@@ -228,6 +231,9 @@ internal object DashboardLoadProgressCalculator {
             supplement.iptvOrgPlaylistsFailed > 0 ||
             supplement.freeTvPlaylistsFetched > 0 ||
             supplement.freeTvPlaylistsFailed > 0 ||
+            supplement.globalFreeTvCatalogFetchOk ||
+            supplement.globalFreeTvStreamsFetched > 0 ||
+            supplement.globalFreeTvStreamsFailed > 0 ||
             supplement.adultSwimProbed > 0 ||
             supplement.ntvCxChannels > 0 ||
             supplement.duloCxCatalogFetchOk ||
@@ -277,6 +283,17 @@ internal object DashboardLoadProgressCalculator {
             count > 0 -> 100
             // Fetch attempt finished (empty/failed counts are durable once the Free-TV deferred returns).
             supplement.freeTvPlaylistsFetched > 0 || supplement.freeTvPlaylistsFailed > 0 -> 100
+            syncSettled(supplement) -> 100
+            supplement.supplementSyncInFlight -> 35
+            else -> 10
+        }
+
+    private fun globalFreeTvPercent(count: Int, supplement: SupplementStatus): Int =
+        when {
+            count > 0 -> 100
+            supplement.globalFreeTvCatalogFetchOk ||
+                supplement.globalFreeTvStreamsFetched > 0 ||
+                supplement.globalFreeTvStreamsFailed > 0 -> 100
             syncSettled(supplement) -> 100
             supplement.supplementSyncInFlight -> 35
             else -> 10

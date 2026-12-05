@@ -19,12 +19,14 @@ class EpgManager(
     private val supplementSource: SupplementSource? = null,
     idBridge: EpgShareIdBridge? = null,
     tvtvFetcher: TvtvUsEpgFetcher? = null,
+    us2PremiumCatalog: Us2PremiumEpgCatalog? = null,
     builder: LightEpgBuilder? = null,
     private val isGatewayEpgEnabled: () -> Boolean = { true },
 ) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val buildMutex = Mutex()
-  private val epgBuilder = builder ?: LightEpgBuilder(store, idBridge, tvtvFetcher)
+  private val epgBuilder = builder
+      ?: LightEpgBuilder(store, idBridge, tvtvFetcher, us2PremiumCatalog)
   private val tvtvFetcher = tvtvFetcher
   @Volatile
   private var buildInFlight = false

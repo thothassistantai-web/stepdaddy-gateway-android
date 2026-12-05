@@ -14,10 +14,12 @@ object DaddyLiveErrorClassifier {
     fun isCdnFetchError(exc: Exception): Boolean {
         val status = exc as? HttpStatusException
         if (status != null) {
-            return isXameleonUrl(status.url)
+            return isPlayerCdnUrl(status.url)
         }
         val message = exc.message.orEmpty()
-        return message.contains("xameleon", ignoreCase = true)
+        return message.contains("xameleon", ignoreCase = true) ||
+            message.contains("playlist-token", ignoreCase = true) ||
+            EDGE_CDN_HOST_HINTS.any { message.contains(it, ignoreCase = true) }
     }
 
     fun isConnectivityFailure(exc: Exception): Boolean {
@@ -35,10 +37,14 @@ object DaddyLiveErrorClassifier {
 
     /** Only resportz watch / mirror API faults should poison the shared mirror pool. */
     fun shouldMarkMirrorDead(exc: Exception): Boolean {
+        // Playlist-token / edge CDN 403s are player-auth failures, not dlhd mirror outages.
+        // Treating them as mirror-dead caused global "No mirrors available" 502 storms on S21.
         if (isCdnFetchError(exc)) return false
         val status = exc as? HttpStatusException
+        if (status != null && status.code == 403 && isPlayerCdnUrl(status.url)) return false
         if (status != null && status.code == 403 && !isXameleonUrl(status.url)) return true
         val message = exc.message.orEmpty()
+        if (isPlaylistTokenMessage(message)) return false
         if (message.contains("HTTP 403") && !message.contains("xameleon", ignoreCase = true)) return true
         if (message.contains("resportz watch", ignoreCase = true)) return false
         if (message.startsWith("HTTP ") && message.contains("resportz", ignoreCase = true)) return true
@@ -48,8 +54,10 @@ object DaddyLiveErrorClassifier {
     /** Resportz scrape misses are per-channel; do not poison the shared mirror pool. */
     fun isChannelSpecificError(exc: Exception): Boolean {
         val status = exc as? HttpStatusException
+        if (status != null && status.code == 403 && isPlayerCdnUrl(status.url)) return true
         if (status != null && status.code == 403 && isXameleonUrl(status.url)) return true
         val message = exc.message.orEmpty()
+        if (isPlaylistTokenMessage(message)) return true
         if (message.contains("HTTP 403") && message.contains("xameleon", ignoreCase = true)) return true
         if (message.contains("encoded m3u8", ignoreCase = true)) return true
         if (message.contains("iframe source", ignoreCase = true)) return true
@@ -95,4 +103,25 @@ object DaddyLiveErrorClassifier {
 
     fun isXameleonUrl(url: HttpUrl): Boolean =
         GatewayConfig.XAMELEON_HOSTS.any { host -> url.host.contains(host, ignoreCase = true) }
+
+    /** DaddyLive player CDNs (edge.* playlist + playlist-token) — not dlhd mirror hosts. */
+    fun isPlayerCdnUrl(url: HttpUrl): Boolean {
+        if (isXameleonUrl(url)) return true
+        val host = url.host.lowercase()
+        if (host.startsWith("edge.")) return true
+        if (url.encodedPath.contains("playlist-token")) return true
+        return EDGE_CDN_HOST_HINTS.any { host.contains(it) }
+    }
+
+    private fun isPlaylistTokenMessage(message: String): Boolean =
+        message.contains("playlist-token", ignoreCase = true) ||
+            EDGE_CDN_HOST_HINTS.any { message.contains(it, ignoreCase = true) }
+
+    private val EDGE_CDN_HOST_HINTS = listOf(
+        "wedd48c",
+        "cowedd",
+        "wedd4855",
+        "edge.wedd",
+        "edge.cowedd",
+    )
 }

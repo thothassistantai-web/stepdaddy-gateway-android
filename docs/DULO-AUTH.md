@@ -1,5 +1,7 @@
 # dulo.cx Live TV auth (keyring)
 
+**Retired (3.0.78+):** dulo.cx is disabled by default (`DEFAULT_SUPPLEMENT_DULO_CX_ENABLED=false`). Prefer **Global Free TV** (`api.globalfreetv.com`) for unique HLS backups and **ntv.cx / ntv.st** for Titan/Falcon failover. Keep this doc only if you still re-enable dulo manually.
+
 StepDaddy Gateway resolves dulo.cx Live TV via `POST /api/live-tv/playback-session` with a Supabase JWT (`Authorization: Bearer …`). Catalog fetch is public; playback needs `supplementDuloCxAccessToken` on the gateway.
 
 **Do not put passwords or JWTs in this doc, commits, or release notes.**

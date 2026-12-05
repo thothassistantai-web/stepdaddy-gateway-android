@@ -140,9 +140,20 @@ curl -s http://127.0.0.1:3000/tivimate-state | jq .
 | Cause | Fix |
 |-------|-----|
 | Upstream outage | DaddyLive mirrors rotate — edit Settings → mirrors |
-| Cold channel | First play slow (resportz chain); normal |
+| Cold channel | First play slow (resportz chain); gateway seeds common channels + neighbors after tune |
 | CDN geo block | Upstream limitation |
 | Special Events in Movies | Upgrade gateway ≥ 1.0.34 (HLS wrapper fix for guides) |
+
+### Faster TiviMate channel change (zap)
+
+Gateway-side: warm cache / master-bind reuse usually drops manifest time from ~10–15s (cold) to ~0.1–1.5s. Segment tip still adds ~0.4–1s.
+
+In **stock TiviMate** (Settings → Player / Playback — labels vary by 5.3.x build), prefer:
+
+- Lower **buffer size** / prebuffer (faster picture; more rebuffer risk on shaky Wi‑Fi)
+- Keep **connection timeout** moderate (too low → false fails on first segment)
+
+Do not restore a TMB solely to change buffer prefs — risk to playlist. Change in-app while idle.
 
 ---
 

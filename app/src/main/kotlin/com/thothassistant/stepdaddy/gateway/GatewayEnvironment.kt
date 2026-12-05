@@ -20,6 +20,7 @@ class GatewayEnvironment(context: Context) {
 
     init {
         migrateImportModeDefaultsIfNeeded()
+        migrateDuloRetirementIfNeeded()
     }
 
     var port: Int
@@ -261,6 +262,7 @@ class GatewayEnvironment(context: Context) {
 
     /**
      * When true, merges dulo.cx Live TV catalog (~100 curated rows; HLS via `/dulo-stream/`).
+     * Retired by default (Cloudflare-blocked catalog / auth friction) — kept for manual re-enable.
      * @see DuloCxLiveConfig
      */
     var supplementDuloCxEnabled: Boolean
@@ -270,6 +272,20 @@ class GatewayEnvironment(context: Context) {
         )
         set(value) {
             prefs.edit().putBoolean(KEY_SUPPLEMENT_DULO_CX_ENABLED, value).apply()
+        }
+
+    /**
+     * When true, merges Global Free TV directory streams (`api.globalfreetv.com`) as unique
+     * supplement rows and DaddyLive fallback mirrors.
+     * @see GlobalFreeTvConfig
+     */
+    var supplementGlobalFreeTvEnabled: Boolean
+        get() = prefs.getBoolean(
+            KEY_SUPPLEMENT_GLOBAL_FREE_TV_ENABLED,
+            BuildConfig.DEFAULT_SUPPLEMENT_GLOBAL_FREE_TV_ENABLED,
+        )
+        set(value) {
+            prefs.edit().putBoolean(KEY_SUPPLEMENT_GLOBAL_FREE_TV_ENABLED, value).apply()
         }
 
     /**
@@ -352,6 +368,23 @@ class GatewayEnvironment(context: Context) {
             prefs.edit()
                 .putString(KEY_SUPPLEMENT_DULO_CX_IMPORT_MODE, value.name)
                 .putBoolean(KEY_SUPPLEMENT_DULO_CX_IMPORT_MODE_USER_SET, true)
+                .apply()
+        }
+
+    /**
+     * How Global Free TV rows are merged (same modes as Free-TV / iptv-org).
+     */
+    var supplementGlobalFreeTvImportMode: SupplementImportMode
+        get() = SupplementImportMode.fromPref(
+            prefs.getString(
+                KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE,
+                BuildConfig.DEFAULT_SUPPLEMENT_IMPORT_MODE,
+            ),
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE, value.name)
+                .putBoolean(KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE_USER_SET, true)
                 .apply()
         }
 
@@ -633,6 +666,11 @@ class GatewayEnvironment(context: Context) {
         )
         migrateOneImportMode(
             editor,
+            KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE,
+            KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE_USER_SET,
+        )
+        migrateOneImportMode(
+            editor,
             KEY_SUPPLEMENT_NTV_CX_MERGE_MODE,
             KEY_SUPPLEMENT_NTV_CX_IMPORT_MODE_USER_SET,
         )
@@ -643,6 +681,16 @@ class GatewayEnvironment(context: Context) {
         )
         editor.putInt(KEY_IMPORT_MODE_DEFAULTS_VERSION, SupplementImportModeMigration.DEFAULTS_VERSION)
         editor.apply()
+    }
+
+    /** One-shot: force-disable retired dulo.cx so it is not left as an active primary. */
+    private fun migrateDuloRetirementIfNeeded() {
+        val version = prefs.getInt(KEY_DULO_RETIREMENT_VERSION, 0)
+        if (version >= DULO_RETIREMENT_VERSION) return
+        prefs.edit()
+            .putBoolean(KEY_SUPPLEMENT_DULO_CX_ENABLED, false)
+            .putInt(KEY_DULO_RETIREMENT_VERSION, DULO_RETIREMENT_VERSION)
+            .apply()
     }
 
     private fun migrateOneImportMode(
@@ -686,11 +734,14 @@ class GatewayEnvironment(context: Context) {
         private const val KEY_SUPPLEMENT_FREE_TV_ENABLED = "supplement_free_tv_enabled"
         private const val KEY_SUPPLEMENT_DULO_CX_ENABLED = "supplement_dulo_cx_enabled"
         private const val KEY_SUPPLEMENT_DULO_CX_ACCESS_TOKEN = "supplement_dulo_cx_access_token"
+        private const val KEY_SUPPLEMENT_GLOBAL_FREE_TV_ENABLED = "supplement_global_free_tv_enabled"
         private const val KEY_SUPPLEMENT_TMDB_MOVIES_ENABLED = "supplement_tmdb_movies_enabled"
         private const val KEY_TMDB_API_KEY = "tmdb_api_key"
         private const val KEY_SUPPLEMENT_ADULT_SWIM_IMPORT_MODE = "supplement_adult_swim_import_mode"
         private const val KEY_SUPPLEMENT_FREE_TV_IMPORT_MODE = "supplement_free_tv_import_mode"
         private const val KEY_SUPPLEMENT_DULO_CX_IMPORT_MODE = "supplement_dulo_cx_import_mode"
+        private const val KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE =
+            "supplement_global_free_tv_import_mode"
         private const val KEY_SUPPLEMENT_IPTV_ORG_IMPORT_MODE = "supplement_iptv_org_import_mode"
         private const val KEY_SUPPLEMENT_ADULT_SWIM_IMPORT_MODE_USER_SET =
             "supplement_adult_swim_import_mode_user_set"
@@ -698,11 +749,15 @@ class GatewayEnvironment(context: Context) {
             "supplement_free_tv_import_mode_user_set"
         private const val KEY_SUPPLEMENT_DULO_CX_IMPORT_MODE_USER_SET =
             "supplement_dulo_cx_import_mode_user_set"
+        private const val KEY_SUPPLEMENT_GLOBAL_FREE_TV_IMPORT_MODE_USER_SET =
+            "supplement_global_free_tv_import_mode_user_set"
         private const val KEY_SUPPLEMENT_IPTV_ORG_IMPORT_MODE_USER_SET =
             "supplement_iptv_org_import_mode_user_set"
         private const val KEY_SUPPLEMENT_NTV_CX_IMPORT_MODE_USER_SET =
             "supplement_ntv_cx_import_mode_user_set"
         private const val KEY_IMPORT_MODE_DEFAULTS_VERSION = "import_mode_defaults_version"
+        private const val KEY_DULO_RETIREMENT_VERSION = "dulo_retirement_version"
+        private const val DULO_RETIREMENT_VERSION = 1
         private const val KEY_IPTV_ORG_ENABLED_PLAYLISTS = "iptv_org_enabled_playlists"
         private const val KEY_SUPPLEMENT_NTV_CX_MERGE_MODE = "supplement_ntv_cx_merge_mode"
         private const val KEY_GATEWAY_EPG_ENABLED = "gateway_epg_enabled"

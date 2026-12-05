@@ -2,12 +2,11 @@ package com.thothassistant.stepdaddy.gateway.ui
 
 import android.util.Log
 import com.thothassistant.stepdaddy.gateway.model.HealthResponse
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 data class GatewayLiveStatus(
     val health: HealthResponse? = null,
@@ -39,10 +38,7 @@ data class GatewayLiveStatus(
 class GatewayStatusMonitor(
     private val healthUrl: () -> String,
 ) {
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
+    private val http = LoopbackHttp.okHttp(connectTimeoutSec = 5L, readTimeoutSec = 12L)
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile

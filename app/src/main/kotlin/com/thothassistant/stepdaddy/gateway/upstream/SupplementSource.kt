@@ -62,6 +62,7 @@ class SupplementSource(
 
     private val adultSwimSource = AdultSwimStreamsSource(AdultSwimStreamsSource.defaultClient())
     private val freeTvSource = FreeTvIptvSource(httpClient)
+    private val globalFreeTvSource = GlobalFreeTvSource(httpClient)
     private val duloCxResolver = DuloCxLiveResolver(
         DuloCxLiveResolver.defaultClient(),
         accessTokenProvider = { environment.supplementDuloCxAccessToken },
@@ -155,6 +156,7 @@ class SupplementSource(
         environment.supplementSportsEnabled ||
             environment.supplementIptvOrgEnabled ||
             environment.supplementFreeTvEnabled ||
+            environment.supplementGlobalFreeTvEnabled ||
             environment.supplementDuloCxEnabled ||
             environment.supplementNtvCxEnabled ||
             environment.supplementAdultSwimEnabled ||
@@ -165,6 +167,8 @@ class SupplementSource(
     fun iptvOrgEnabled(): Boolean = environment.supplementIptvOrgEnabled
 
     fun freeTvEnabled(): Boolean = environment.supplementFreeTvEnabled
+
+    fun globalFreeTvEnabled(): Boolean = environment.supplementGlobalFreeTvEnabled
 
     fun duloCxEnabled(): Boolean = environment.supplementDuloCxEnabled
 
@@ -177,6 +181,8 @@ class SupplementSource(
     fun adultSwimImportMode(): SupplementImportMode = environment.supplementAdultSwimImportMode
 
     fun freeTvImportMode(): SupplementImportMode = environment.supplementFreeTvImportMode
+
+    fun globalFreeTvImportMode(): SupplementImportMode = environment.supplementGlobalFreeTvImportMode
 
     fun duloCxImportMode(): SupplementImportMode = environment.supplementDuloCxImportMode
 
@@ -260,6 +266,8 @@ class SupplementSource(
     fun adultSwimCount(): Int = cached.count { it.id.startsWith("adultswim:") }
 
     fun freeTvCount(): Int = cached.count { it.id.startsWith(FreeTvIptvConfig.ID_PREFIX) }
+
+    fun globalFreeTvCount(): Int = cached.count { it.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) }
 
     fun duloCxCount(): Int = cached.count { it.id.startsWith(DuloCxLiveConfig.ID_PREFIX) }
 
@@ -726,7 +734,7 @@ class SupplementSource(
                     TAG,
                     "Supplement sync: ${merged.size} total " +
                         "(sports=${sportsCount()}, " +
-                        "iptv-org=${iptvOrgCount()}, free-tv=${freeTvCount()}, dulo.cx=${duloCxCount()}, ntv.cx=${ntvCxCount()}, " +
+                        "iptv-org=${iptvOrgCount()}, free-tv=${freeTvCount()}, gft=${globalFreeTvCount()}, dulo.cx=${duloCxCount()}, ntv.cx=${ntvCxCount()}, " +
                         "adultswim=${adultSwimCount()})",
                 )
                 // Settle Sources UI before slow logo enrich — catalog is already durable.
@@ -787,6 +795,7 @@ class SupplementSource(
             iptvOrgChannels = iptvOrgCount(),
             adultSwimChannels = adultSwimCount(),
             freeTvChannels = freeTvCount(),
+            globalFreeTvChannels = globalFreeTvCount(),
             duloCxChannels = duloCxCount(),
             sportsChannels = sportsCount(),
         )
@@ -871,6 +880,7 @@ class SupplementSource(
         specialEvents: List<SupplementChannel>?,
         iptvOrg: List<SupplementChannel>?,
         freeTv: List<SupplementChannel>?,
+        globalFreeTv: List<SupplementChannel>?,
         duloCx: List<SupplementChannel>?,
         ntvCx: List<SupplementChannel>?,
         adultSwim: List<SupplementChannel>?,
@@ -884,6 +894,7 @@ class SupplementSource(
             specialEvents = specialEvents,
             iptvOrg = iptvOrg,
             freeTv = freeTv,
+            globalFreeTv = globalFreeTv,
             duloCx = duloCx,
             ntvCx = ntvCx,
             adultSwim = adultSwim,
@@ -915,6 +926,8 @@ class SupplementSource(
             var specialEventsReady: List<SupplementChannel>? = if (sportsEnabled()) null else emptyList()
             var iptvReady: List<SupplementChannel>? = if (iptvOrgEnabled()) null else emptyList()
             var freeTvReady: List<SupplementChannel>? = if (freeTvEnabled()) null else emptyList()
+            var globalFreeTvReady: List<SupplementChannel>? =
+                if (globalFreeTvEnabled()) null else emptyList()
             var duloReady: List<SupplementChannel>? = if (duloCxEnabled()) null else emptyList()
             var ntvReady: List<SupplementChannel>? = if (ntvCxEnabled()) null else emptyList()
             var adultSwimReady: List<SupplementChannel>? = if (adultSwimEnabled()) null else emptyList()
@@ -928,18 +941,21 @@ class SupplementSource(
             var ntvStats = NtvCxCdnLiveResolver.FetchStats()
             var adultSwimStats = AdultSwimStreamsSource.FetchStats()
             var freeTvStats = FreeTvIptvSource.FetchStats()
+            var globalFreeTvStats = GlobalFreeTvSource.FetchStats()
             var duloCxStats = DuloCxLiveResolver.FetchStats()
 
             var iptvFallbacks: Map<String, List<SupplementFallbackMirror>> = emptyMap()
             var ntvFallbacks: Map<String, List<SupplementFallbackMirror>> = emptyMap()
             var adultSwimFallbacks: Map<String, List<SupplementFallbackMirror>> = emptyMap()
             var freeTvFallbacks: Map<String, List<SupplementFallbackMirror>> = emptyMap()
+            var globalFreeTvFallbacks: Map<String, List<SupplementFallbackMirror>> = emptyMap()
             var duloFallbacks: Map<String, List<SupplementFallbackMirror>> = emptyMap()
 
             fun currentSyncSnapshot(
                 specialEvents: List<SupplementChannel>?,
                 iptvOrg: List<SupplementChannel>?,
                 freeTv: List<SupplementChannel>?,
+                globalFreeTv: List<SupplementChannel>?,
                 duloCx: List<SupplementChannel>?,
                 ntvCx: List<SupplementChannel>?,
                 adultSwim: List<SupplementChannel>?,
@@ -982,6 +998,22 @@ class SupplementSource(
                     } else {
                         lastSync.freeTvPlaylistsFailed
                     },
+                    globalFreeTvChannels = globalFreeTv?.size ?: lastSync.globalFreeTvChannels,
+                    globalFreeTvCatalogFetchOk = if (globalFreeTv != null) {
+                        globalFreeTvStats.catalogFetchOk
+                    } else {
+                        lastSync.globalFreeTvCatalogFetchOk
+                    },
+                    globalFreeTvStreamsFetched = if (globalFreeTv != null) {
+                        globalFreeTvStats.streamsFetched
+                    } else {
+                        lastSync.globalFreeTvStreamsFetched
+                    },
+                    globalFreeTvStreamsFailed = if (globalFreeTv != null) {
+                        globalFreeTvStats.streamsFailed
+                    } else {
+                        lastSync.globalFreeTvStreamsFailed
+                    },
                     duloCxChannels = duloCx?.size ?: lastSync.duloCxChannels,
                     duloCxCatalogFetchOk = if (duloCx != null) {
                         duloCxStats.catalogFetchOk
@@ -1017,6 +1049,7 @@ class SupplementSource(
                         specialEvents = specialEventsReady,
                         iptvOrg = iptvReady,
                         freeTv = freeTvReady,
+                        globalFreeTv = globalFreeTvReady,
                         duloCx = duloReady,
                         ntvCx = ntvReady,
                         adultSwim = adultSwimReady,
@@ -1027,12 +1060,14 @@ class SupplementSource(
                             ntvFallbacks,
                             adultSwimFallbacks,
                             freeTvFallbacks,
+                            globalFreeTvFallbacks,
                             duloFallbacks,
                         ),
                         syncPatch = currentSyncSnapshot(
                             specialEventsReady,
                             iptvReady,
                             freeTvReady,
+                            globalFreeTvReady,
                             duloReady,
                             ntvReady,
                             adultSwimReady,
@@ -1046,6 +1081,7 @@ class SupplementSource(
                         specialEventsReady != null &&
                         iptvReady != null &&
                         freeTvReady != null &&
+                        globalFreeTvReady != null &&
                         duloReady != null &&
                         ntvReady != null &&
                         adultSwimReady != null &&
@@ -1116,6 +1152,7 @@ class SupplementSource(
                                         specialEvents = specialEventsReady,
                                         iptvOrg = iptvReady,
                                         freeTv = freeTvReady,
+                                        globalFreeTv = globalFreeTvReady,
                                         duloCx = duloReady,
                                         ntvCx = ntvReady,
                                         adultSwim = adultSwimReady,
@@ -1126,12 +1163,14 @@ class SupplementSource(
                                             ntvFallbacks,
                                             adultSwimFallbacks,
                                             freeTvFallbacks,
+                                            globalFreeTvFallbacks,
                                             duloFallbacks,
                                         ),
                                         syncPatch = currentSyncSnapshot(
                                             specialEventsReady,
                                             iptvReady,
                                             freeTvReady,
+                                            globalFreeTvReady,
                                             duloReady,
                                             ntvReady,
                                             adultSwimReady,
@@ -1290,6 +1329,38 @@ class SupplementSource(
                 outcome.copy(channels = channels)
             }
 
+
+            val globalFreeTvDeferred = async {
+                if (!globalFreeTvEnabled()) {
+                    globalFreeTvReady = emptyList()
+                    publishProgress()
+                    return@async
+                }
+                val outcome = runCatching {
+                    withTimeoutOrNull(GlobalFreeTvConfig.FETCH_BUDGET_MS) {
+                        globalFreeTvSource.fetchChannels(
+                            daddyChannels = daddyChannels,
+                            importMode = environment.supplementGlobalFreeTvImportMode,
+                        )
+                    }
+                }.getOrElse { exc ->
+                    if (exc is CancellationException) throw exc
+                    Log.w(TAG, "Global Free TV sync failed", exc)
+                    null
+                } ?: GlobalFreeTvSource.FetchOutcome(
+                    emptyList(),
+                    GlobalFreeTvSource.FetchStats(catalogFetchOk = false),
+                )
+                // Prefer previous gft: cache when sync returns empty after a prior success.
+                val channels = outcome.channels.ifEmpty {
+                    previousCached.filter { it.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) }
+                }
+                globalFreeTvStats = outcome.stats
+                globalFreeTvFallbacks = outcome.daddyFallbacks
+                globalFreeTvReady = channels
+                publishProgress()
+            }
+
             val duloCxDeferred = async {
                 if (!duloCxEnabled()) {
                     duloReady = emptyList()
@@ -1426,6 +1497,7 @@ class SupplementSource(
             }
             adultSwimDeferred.await()
             freeTvDeferred.await()
+            globalFreeTvDeferred.await()
             duloCxDeferred.await()
             withTimeoutOrNull(40_000L) {
                 tmdbVodDeferred.await()
@@ -1470,6 +1542,7 @@ class SupplementSource(
                     ntvFallbacks,
                     adultSwimFallbacks,
                     freeTvFallbacks,
+                    globalFreeTvFallbacks,
                     duloFallbacks,
                 ),
                 consolidationOverrides.current(),
@@ -1486,6 +1559,7 @@ class SupplementSource(
 
             val iptvOrg = iptvReady.orEmpty()
             val freeTv = freeTvReady.orEmpty()
+            val globalFreeTv = globalFreeTvReady.orEmpty()
             val duloCx = duloReady.orEmpty()
             val ntvCx = ntvReady.orEmpty()
             val adultSwim = adultSwimReady.orEmpty()
@@ -1511,6 +1585,10 @@ class SupplementSource(
                 freeTvChannels = freeTv.size,
                 freeTvPlaylistsFetched = freeTvStats.playlistsFetched,
                 freeTvPlaylistsFailed = freeTvStats.playlistsFailed,
+                globalFreeTvChannels = globalFreeTv.size,
+                globalFreeTvCatalogFetchOk = globalFreeTvStats.catalogFetchOk,
+                globalFreeTvStreamsFetched = globalFreeTvStats.streamsFetched,
+                globalFreeTvStreamsFailed = globalFreeTvStats.streamsFailed,
                 duloCxChannels = duloCx.size,
                 duloCxCatalogFetchOk = duloCxStats.catalogFetchOk,
                 duloCxResolveProbeOk = duloCxStats.resolveProbeOk,
@@ -1527,7 +1605,7 @@ class SupplementSource(
             )
 
             val merged =
-                specialEvents + iptvOrg + freeTv + duloCx + ntvCx + adultSwim +
+                specialEvents + iptvOrg + freeTv + globalFreeTv + duloCx + ntvCx + adultSwim +
                     publishedTmdbVod + publishedTmdbVodSeries
             cached = merged
             store.writeChannels(merged)

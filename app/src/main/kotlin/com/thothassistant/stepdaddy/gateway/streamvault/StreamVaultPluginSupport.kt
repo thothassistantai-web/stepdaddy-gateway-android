@@ -5,9 +5,9 @@ import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
 import com.thothassistant.stepdaddy.gateway.audio.AudioPlaybackSettings
 import com.thothassistant.stepdaddy.gateway.network.GatewayUrlBuilder
 import com.thothassistant.stepdaddy.gateway.network.LanAddressResolver
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import com.thothassistant.stepdaddy.gateway.routes.PlaylistPaths
 import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -218,7 +218,7 @@ internal object StreamVaultPluginSupport {
     private fun probeGatewayStatusBlocking(baseUrl: String): GatewayProbe {
         val healthUrl = "${baseUrl.trimEnd('/')}/health?lite=1"
         return runCatching {
-            val connection = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
+            val connection = LoopbackHttp.openConnection(healthUrl).apply {
                 requestMethod = "GET"
                 connectTimeout = 3_000
                 readTimeout = 3_000

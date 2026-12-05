@@ -13,6 +13,7 @@ internal object SupplementPartialPublisher {
         specialEvents: List<SupplementChannel>?,
         iptvOrg: List<SupplementChannel>?,
         freeTv: List<SupplementChannel>?,
+        globalFreeTv: List<SupplementChannel>?,
         duloCx: List<SupplementChannel>?,
         ntvCx: List<SupplementChannel>?,
         adultSwim: List<SupplementChannel>?,
@@ -31,6 +32,7 @@ internal object SupplementPartialPublisher {
         return piece(specialEvents) { EventLifecycleManager.isSpecialEventChannel(it.id) } +
             piece(iptvOrg) { it.id.startsWith("iptv:") } +
             piece(freeTv) { it.id.startsWith(FreeTvIptvConfig.ID_PREFIX) } +
+            piece(globalFreeTv) { it.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) } +
             piece(duloCx) { it.id.startsWith(DuloCxLiveConfig.ID_PREFIX) } +
             piece(ntvCx) { it.id.startsWith("ntv:") } +
             piece(adultSwim) { it.id.startsWith("adultswim:") } +

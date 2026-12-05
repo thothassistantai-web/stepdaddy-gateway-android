@@ -7,6 +7,49 @@ Versioning follows [Semantic Versioning](https://semver.org/) for `versionName` 
 
 ## [Unreleased]
 
+## [3.0.81] - 2026-12-05
+
+### Fixed
+
+- **DaddyLive 503/504 storms** — playlist-token 403 no longer marks mirrors dead; hub/mirror timeouts raised; ContentRoutes LinkedHashMap negotiation path fixed so proxy slots are not held forever.
+- **Runtime-tune pack v17** — 14s mirror attempt, hedged race disabled under token thrash (GitHub previously stuck on v15/v16).
+
+### Changed
+
+- Domain-relay **v6** authoritative online/offline host set for DaddyLive.
+- Suite version **3.0.81** / **30081**.
+
+### Release
+
+- Publish signed debug/release APK + versionless stable assets; OTA manifest **30081**; ship `runtime-tune.json` v17 + `domain-relay.json` v6.
+
+## [3.0.78] - 2026-11-18
+
+### Changed
+
+- **Retire dulo.cx** as an active supplement default (force-off migration + Settings label). Keep code for manual re-enable only.
+- **ntv catalog** paginates `/api/get-channels` and fails over to **ntv.st** (same cdnlive/hesgoales servers; dlhd ignored as DaddyLive dupes).
+
+### Added
+
+- **Global Free TV** supplement (`api.globalfreetv.com`) — unique HLS rows + DaddyLive fallback mirrors (cap 250 after dedup).
+
+### Release
+
+- Publish signed debug/release APK; OTA manifest **30078**.
+
+## [3.0.76] - 2026-11-18
+
+### Fixed
+
+- Loopback `/health` clients use `Proxy.NO_PROXY` so a dead system `http_proxy` cannot fake Offline with HTTP 501.
+- Faster TiviMate channel changes on ONN/memory-lite: enable staggered stream prewarm (was skipped entirely), neighbor ±1/±2 warm, and first-segment tip prefetch after resolve.
+- Soft-serve window raised **14s → 20s** so nearby zaps keep last-good manifests during CDN refresh.
+
+### Release
+
+- Publish signed release APK + versionless stable asset; OTA manifest **30076**.
+
 ## [3.0.75] - 2026-11-11
 
 ### Fixed

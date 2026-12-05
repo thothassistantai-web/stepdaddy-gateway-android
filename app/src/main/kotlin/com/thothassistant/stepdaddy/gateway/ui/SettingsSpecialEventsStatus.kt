@@ -7,6 +7,7 @@ import com.thothassistant.stepdaddy.gateway.R
 import com.thothassistant.stepdaddy.gateway.ServerService
 import com.thothassistant.stepdaddy.gateway.databinding.ActivitySettingsBinding
 import com.thothassistant.stepdaddy.gateway.model.HealthResponse
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -14,16 +15,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 internal object SettingsSpecialEventsStatus {
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .build()
+    private val http = LoopbackHttp.okHttp(connectTimeoutSec = 5L, readTimeoutSec = 8L)
 
     fun wire(binding: ActivitySettingsBinding) {
         binding.switchSupplementSports.setOnCheckedChangeListener { _, _ ->

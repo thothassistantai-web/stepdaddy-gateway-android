@@ -4627,6 +4627,10 @@
       "site_id": "65669",
       "xmltv_id": "MGMPlus.us"
     },
+    "MGM+.HD.us2": {
+      "site_id": "65669",
+      "xmltv_id": "MGMPlus.us@East"
+    },
     "MGMPlusDriveIn.us": {
       "site_id": "68409",
       "xmltv_id": "MGMPlusDriveIn.us"

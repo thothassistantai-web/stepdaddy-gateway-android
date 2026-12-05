@@ -127,6 +127,34 @@ class NtvCxCdnLiveResolverTest {
     }
 
     @Test
+    fun `extractWideIptvPlayerUrl from hesgoal embed and id query`() {
+        val html = """
+            iframe.src = 'https://wideiptv.top/player/' + encodeURIComponent(cleanId);
+        """.trimIndent()
+        assertEquals(
+            "https://wideiptv.top/player/beINSPORTSUS",
+            NtvCxCdnLiveResolver.extractWideIptvPlayerUrl(
+                html,
+                "https://hesgoal.team/ntvtvplayer.html?id=beINSPORTSUS",
+            ),
+        )
+    }
+
+    @Test
+    fun `extractWideIptvStreamUrl parses signed HLS config`() {
+        val html = """
+            const config = {
+                streamUrl: "https:\/\/cdn.hdm1.net\/beINSPORTSUS\/index.m3u8?token=abc.def",
+                channelSlug: "beINSPORTSUS"
+            };
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.hdm1.net/beINSPORTSUS/index.m3u8?token=abc.def",
+            NtvCxCdnLiveResolver.extractWideIptvStreamUrl(html),
+        )
+    }
+
+    @Test
     fun `refreshHesgoalesToken parses token json`() {
         val token = NtvCxCdnLiveResolver.refreshHesgoalesToken(
             "https://hesgoaler.com/stream.php?ch=beINSPORTSUS",

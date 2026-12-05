@@ -13,26 +13,22 @@ import com.thothassistant.stepdaddy.gateway.GatewayApp
 import com.thothassistant.stepdaddy.gateway.R
 import com.thothassistant.stepdaddy.gateway.databinding.ActivityDashboardStatDetailBinding
 import com.thothassistant.stepdaddy.gateway.model.HealthResponse
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import com.thothassistant.stepdaddy.gateway.ui.dashboard.DashboardStatType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import kotlinx.serialization.json.Json
 import java.text.NumberFormat
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 class DashboardStatDetailActivity : AppCompatActivity() {
     private lateinit var binding: ActivityDashboardStatDetailBinding
     private lateinit var environment: com.thothassistant.stepdaddy.gateway.GatewayEnvironment
     private val numberFormat = NumberFormat.getIntegerInstance(Locale.US)
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
+    private val http = LoopbackHttp.okHttp(connectTimeoutSec = 5L, readTimeoutSec = 12L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -198,6 +194,7 @@ class DashboardStatDetailActivity : AppCompatActivity() {
                 appendLine("DaddyLive: ${numberFormat.format(p.daddylive)}")
                 appendLine("IPTV-org: ${numberFormat.format(p.iptvOrg)}")
                 appendLine("Free-TV: ${numberFormat.format(p.freeTv)}")
+                appendLine("Global Free TV: ${numberFormat.format(p.globalFreeTv)}")
                 appendLine("Dulo Live: ${numberFormat.format(p.duloCx)}")
                 appendLine("NTV.cx: ${numberFormat.format(p.ntvCx)}")
                 appendLine("Sports: ${numberFormat.format(p.sports)}")
@@ -267,6 +264,11 @@ class DashboardStatDetailActivity : AppCompatActivity() {
                     appendLine("freeTvChannels=${s.freeTvChannels}")
                     appendLine("freeTvPlaylistsFetched=${s.freeTvPlaylistsFetched}")
                     appendLine("freeTvPlaylistsFailed=${s.freeTvPlaylistsFailed}")
+                    appendLine("globalFreeTvEnabled=${s.globalFreeTvEnabled}")
+                    appendLine("globalFreeTvChannels=${s.globalFreeTvChannels}")
+                    appendLine("globalFreeTvCatalogFetchOk=${s.globalFreeTvCatalogFetchOk}")
+                    appendLine("globalFreeTvStreamsFetched=${s.globalFreeTvStreamsFetched}")
+                    appendLine("globalFreeTvStreamsFailed=${s.globalFreeTvStreamsFailed}")
                     appendLine("duloCxEnabled=${s.duloCxEnabled}")
                     appendLine("duloCxChannels=${s.duloCxChannels}")
                     appendLine("duloCxCatalogFetchOk=${s.duloCxCatalogFetchOk}")

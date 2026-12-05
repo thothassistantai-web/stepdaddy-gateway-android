@@ -24,6 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URL
@@ -39,11 +42,26 @@ class ContentRoutes(
     private val dlhdHostCooldownUntilMs = mutableMapOf<String, Long>()
     private val dlhdHostLock = Any()
     private val binaryProxySlots = RuntimeTuneRuntime.contentProxyLimiter
+    private val errorJson = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val stringMapSerializer = MapSerializer(String.serializer(), String.serializer())
+
+    /** Avoid ContentNegotiation + bare Map/LinkedHashMap (hangs clients / holds proxy slots). */
+    private suspend fun respondJsonError(
+        call: ApplicationCall,
+        status: HttpStatusCode,
+        payload: Map<String, String>,
+    ) {
+        call.respondText(
+            errorJson.encodeToString(stringMapSerializer, payload),
+            ContentType.Application.Json,
+            status,
+        )
+    }
 
     suspend fun content(call: ApplicationCall, encryptedPath: String) {
         val upstreamUrl = runCatching { ContentCrypto.decrypt(encryptedPath) }
             .getOrElse {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_path"))
+                respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_path"))
                 return
             }
         try {
@@ -61,12 +79,12 @@ class ContentRoutes(
     suspend fun vodContent(call: ApplicationCall, encryptedUrl: String, encryptedReferer: String) {
         val upstreamUrl = runCatching { ContentCrypto.decrypt(encryptedUrl) }
             .getOrElse {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_vod_url"))
+                respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_vod_url"))
                 return
             }
         val embedReferer = runCatching { ContentCrypto.decrypt(encryptedReferer) }
             .getOrElse {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_vod_referer"))
+                respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_vod_referer"))
                 return
             }
         try {
@@ -93,11 +111,12 @@ class ContentRoutes(
             client.invalidateFreshStreamCaches()
             call.response.header(HttpHeaders.RetryAfter, "1")
         }
-        call.respond(
+        respondJsonError(
+            call,
             if (retriable) HttpStatusCode.ServiceUnavailable else HttpStatusCode.BadGateway,
             mapOf(
                 "error" to (exc.message ?: fallback),
-                "transient" to retriable,
+                "transient" to retriable.toString(),
             ),
         )
     }
@@ -105,12 +124,12 @@ class ContentRoutes(
     suspend fun key(call: ApplicationCall, encryptedUrl: String, encryptedHost: String) {
         val upstreamUrl = runCatching { ContentCrypto.decrypt(encryptedUrl) }
             .getOrElse {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_key_url"))
+                respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_key_url"))
                 return
             }
         val refererHost = runCatching { ContentCrypto.decrypt(encryptedHost) }
             .getOrElse {
-                call.respond(HttpStatusCode.BadRequest, mapOf("error" to "invalid_key_host"))
+                respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_key_host"))
                 return
             }
         try {
@@ -136,7 +155,8 @@ class ContentRoutes(
             call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
             call.respondBytes(bytes, ContentType.Application.OctetStream)
         } catch (exc: Exception) {
-            call.respond(
+            respondJsonError(
+                call,
                 HttpStatusCode.BadGateway,
                 mapOf("error" to (exc.message ?: "key_proxy_error")),
             )
@@ -283,11 +303,12 @@ class ContentRoutes(
                     contentType = "",
                 )
                 call.response.header(HttpHeaders.RetryAfter, "1")
-                call.respond(
+                respondJsonError(
+                    call,
                     HttpStatusCode.GatewayTimeout,
                     mapOf(
                         "error" to "content_proxy_segment_timeout",
-                        "transient" to true,
+                        "transient" to "true",
                     ),
                 )
                 false
@@ -295,7 +316,11 @@ class ContentRoutes(
         }
         if (outcome == null) {
             StreamDiagnostics.recordProxyBusy()
-            call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "content_proxy_busy"))
+            respondJsonError(
+                call,
+                HttpStatusCode.ServiceUnavailable,
+                mapOf("error" to "content_proxy_busy"),
+            )
         }
     }
 

@@ -126,10 +126,25 @@ class NtvCxCdnLiveResolver(
             val pageUrl = streamPageUrl.trim().ifEmpty { error("hesgoales_url_missing") }
             val html = fetchText(pageUrl, referer = NtvCxCdnLiveConfig.HESGOALES_REFERER)
                 ?: error("hesgoales page failed")
-            val src = extractHesgoalesSrc(html) ?: error("hesgoales src missing")
-            val channelId = extractHesgoalesChannelId(html, pageUrl) ?: error("hesgoales channel id missing")
-            val token = refreshHesgoalesToken(pageUrl, channelId) ?: error("hesgoales token missing")
-            appendToken(src, token)
+
+            // Legacy hesgoaler.com player: inline `src: "...m3u8"` + token POST.
+            extractHesgoalesSrc(html)?.let { src ->
+                val channelId = extractHesgoalesChannelId(html, pageUrl)
+                    ?: error("hesgoales channel id missing")
+                val token = refreshHesgoalesToken(pageUrl, channelId)
+                    ?: error("hesgoales token missing")
+                return@withContext appendToken(src, token)
+            }
+
+            // 2026 Falcon: hesgoal.team wraps wideiptv.top/player/{id} with signed HLS.
+            val playerUrl = extractWideIptvPlayerUrl(html, pageUrl)
+                ?: error("hesgoales src missing")
+            val playerHtml = fetchText(
+                playerUrl,
+                referer = NtvCxCdnLiveConfig.HESGOALES_REFERER,
+            ) ?: error("wideiptv player failed")
+            extractWideIptvStreamUrl(playerHtml)
+                ?: error("wideiptv streamUrl missing")
         }
 
     suspend fun fetchManifestText(manifestUrl: String, referer: String): String =
@@ -138,15 +153,74 @@ class NtvCxCdnLiveResolver(
                 ?: error("ntv manifest fetch failed")
         }
 
-    private fun fetchCatalogText(readTimeoutMs: Long): String? =
-        fetchText(
-            url = NtvCxCdnLiveConfig.CHANNELS_API,
-            referer = NtvCxCdnLiveConfig.PLAYER_REFERER,
-            maxBytes = NtvCxCdnLiveConfig.MAX_CHANNELS_JSON_BYTES,
-            readTimeoutMs = readTimeoutMs,
-            userAgent = NtvCxCdnLiveConfig.CATALOG_USER_AGENT,
-            connectionClose = true,
-        )
+    private fun fetchCatalogText(readTimeoutMs: Long): String? {
+        for (baseUrl in NtvCxCdnLiveConfig.CHANNELS_API_CANDIDATES) {
+            val text = fetchPaginatedCatalogText(
+                baseUrl = baseUrl,
+                readTimeoutMs = readTimeoutMs,
+            )
+            if (!text.isNullOrBlank()) {
+                if (baseUrl != NtvCxCdnLiveConfig.CHANNELS_API) {
+                    Log.i(TAG, "ntv catalog fetched via mirror $baseUrl")
+                }
+                return text
+            }
+        }
+        return null
+    }
+
+    /**
+     * `/api/get-channels` now pages (~100 rows). Walk offset until complete and return a
+     * single merged JSON document so [NtvCxCatalogStore] can persist the full catalog.
+     */
+    private fun fetchPaginatedCatalogText(baseUrl: String, readTimeoutMs: Long): String? {
+        val referer = when {
+            baseUrl.contains("ntv.st") -> "https://ntv.st/channels"
+            else -> NtvCxCdnLiveConfig.PLAYER_REFERER
+        }
+        val merged = ArrayList<kotlinx.serialization.json.JsonElement>(2_000)
+        var offset = 0
+        var total = Int.MAX_VALUE
+        var pages = 0
+        while (offset < total && pages < 40) {
+            val pageUrl =
+                "$baseUrl?limit=${NtvCxCdnLiveConfig.CATALOG_PAGE_LIMIT}&offset=$offset"
+            val text = fetchText(
+                url = pageUrl,
+                referer = referer,
+                maxBytes = NtvCxCdnLiveConfig.MAX_CHANNELS_JSON_BYTES,
+                readTimeoutMs = readTimeoutMs,
+                userAgent = NtvCxCdnLiveConfig.CATALOG_USER_AGENT,
+                connectionClose = true,
+            ) ?: return if (merged.isEmpty()) null else wrapMergedCatalog(merged)
+            val root = runCatching {
+                Json.parseToJsonElement(text).jsonObject
+            }.getOrNull() ?: return if (merged.isEmpty()) null else wrapMergedCatalog(merged)
+            if (root["success"]?.jsonPrimitive?.booleanOrNull != true) {
+                return if (merged.isEmpty()) null else wrapMergedCatalog(merged)
+            }
+            val page = root["channels"]?.jsonArray.orEmpty()
+            if (page.isEmpty()) break
+            merged += page
+            pages++
+            total = root["total"]?.jsonPrimitive?.content?.toIntOrNull() ?: merged.size
+            val reportedCount = root["count"]?.jsonPrimitive?.content?.toIntOrNull() ?: page.size
+            offset += reportedCount.coerceAtLeast(page.size)
+            val hasMore = root["has_more"]?.jsonPrimitive?.booleanOrNull
+            if (hasMore == false) break
+            if (page.size < NtvCxCdnLiveConfig.CATALOG_PAGE_LIMIT && hasMore != true) break
+        }
+        if (merged.isEmpty()) return null
+        Log.i(TAG, "ntv catalog pages=$pages rows=${merged.size} via $baseUrl")
+        return wrapMergedCatalog(merged)
+    }
+
+    private fun wrapMergedCatalog(
+        channels: List<kotlinx.serialization.json.JsonElement>,
+    ): String {
+        val arr = kotlinx.serialization.json.JsonArray(channels)
+        return """{"success":true,"channels":$arr,"count":${channels.size},"total":${channels.size},"offset":0,"limit":${channels.size},"has_more":false}"""
+    }
 
     private fun fetchText(
         url: String,
@@ -218,6 +292,15 @@ class NtvCxCdnLiveResolver(
         private val hesgoalesSrcPattern = Regex("""src:\s*"([^"]+\.m3u8[^"]*)"""")
         private val hesgoalesChannelPattern = Regex("""ch:\s*"([^"]+)"""")
         private val hesgoalesUrlChPattern = Regex("""[?&]ch=([^&]+)""")
+        private val hesgoalesUrlIdPattern = Regex("""[?&]id=([^&]+)""")
+        private val wideIptvIframePattern = Regex(
+            """(?:iframe\.src|src)\s*=\s*['"](https?://wideiptv\.top/player/[^'"]+)['"]""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val wideIptvStreamUrlPattern = Regex(
+            """streamUrl:\s*"((?:https?:\\?/\\?/[^"]+\.m3u8[^"]*)|(?:https?://[^"]+\.m3u8[^"]*))""",
+            RegexOption.IGNORE_CASE,
+        )
 
         fun watchPageUrl(channelName: String, regionCode: String): String {
             val slug = channelSlug(channelName)
@@ -310,8 +393,32 @@ class NtvCxCdnLiveResolver(
         fun extractHesgoalesChannelId(html: String, streamPageUrl: String): String? {
             hesgoalesChannelPattern.find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
                 ?.let { return it }
-            return hesgoalesUrlChPattern.find(streamPageUrl)?.groupValues?.getOrNull(1)?.trim()
+            hesgoalesUrlChPattern.find(streamPageUrl)?.groupValues?.getOrNull(1)?.trim()
                 ?.takeIf { it.isNotEmpty() }
+                ?.let { return it }
+            return hesgoalesUrlIdPattern.find(streamPageUrl)?.groupValues?.getOrNull(1)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        }
+
+        /** Builds or extracts the wideiptv.top player URL from a Falcon embed page. */
+        fun extractWideIptvPlayerUrl(html: String, streamPageUrl: String): String? {
+            wideIptvIframePattern.find(html)?.groupValues?.getOrNull(1)?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return it.replace("\\/", "/") }
+            val channelId = extractHesgoalesChannelId(html, streamPageUrl) ?: return null
+            val clean = channelId.trim().replace(Regex("""[/\\.?&=]"""), "")
+            if (clean.isEmpty()) return null
+            return NtvCxCdnLiveConfig.WIDEIPTV_PLAYER_BASE + clean
+        }
+
+        fun extractWideIptvStreamUrl(playerHtml: String): String? {
+            val raw = wideIptvStreamUrlPattern.find(playerHtml)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return null
+            return raw.replace("\\/", "/")
         }
 
         fun refreshHesgoalesToken(streamPageUrl: String, channelId: String, postJson: (String, String) -> String?): String? {
