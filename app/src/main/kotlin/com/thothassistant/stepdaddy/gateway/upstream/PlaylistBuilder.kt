@@ -285,6 +285,7 @@ object PlaylistBuilder {
         val title = if (supplement.id.startsWith("iptv:") || supplement.id.startsWith("ntv:") ||
             supplement.id.startsWith("adultswim:") ||
             supplement.id.startsWith(FreeTvIptvConfig.ID_PREFIX) ||
+            supplement.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) ||
             supplement.id.startsWith(DuloCxLiveConfig.ID_PREFIX) ||
             supplement.id.startsWith("dlhd-guide:") || supplement.id.startsWith("dlhd-event:") ||
             supplement.id.startsWith(TmdbVodConfig.ID_PREFIX) ||
@@ -368,6 +369,7 @@ object PlaylistBuilder {
         resolution.isAdult -> PlaylistTitleSource.ADULT
         supplement.id.startsWith("adultswim:") -> PlaylistTitleSource.ADULT_SWIM_247
         supplement.id.startsWith(FreeTvIptvConfig.ID_PREFIX) -> PlaylistTitleSource.FAST
+        supplement.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) -> PlaylistTitleSource.FAST
         supplement.id.startsWith(DuloCxLiveConfig.ID_PREFIX) -> PlaylistTitleSource.FAST
         supplement.id.startsWith("dlhd-guide:") -> PlaylistTitleSource.SPECIAL_EVENT_GUIDE
         supplement.id.startsWith("dlhd-event:") -> PlaylistTitleSource.SPECIAL_EVENT
@@ -386,6 +388,7 @@ object PlaylistBuilder {
     private fun supplementResolution(supplement: SupplementChannel): GroupTitleResolver.Resolution {
         if (supplement.id.startsWith("iptv:") ||
             supplement.id.startsWith(FreeTvIptvConfig.ID_PREFIX) ||
+            supplement.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) ||
             supplement.id.startsWith(DuloCxLiveConfig.ID_PREFIX)
         ) {
             return GroupTitleResolver.resolve(supplement.name, supplement.tags, supplement.id)
@@ -685,6 +688,7 @@ object PlaylistBuilder {
         supplement.id.startsWith(TmdbVodConfig.SERIES_ID_PREFIX) -> supplement.groupTitle.ifBlank { TmdbVodConfig.SERIES_GROUP_TITLE }
         supplement.id.startsWith("adultswim:") -> GroupTitleResolver.ENTERTAINMENT
         supplement.id.startsWith(FreeTvIptvConfig.ID_PREFIX) -> resolution.groupTitle
+        supplement.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) -> resolution.groupTitle
         supplement.id.startsWith(DuloCxLiveConfig.ID_PREFIX) -> resolution.groupTitle
         supplement.id.startsWith("dlhd-guide:") ||
             supplement.id.startsWith("dlhd-event:") -> GroupTitleResolver.SPECIAL_EVENTS

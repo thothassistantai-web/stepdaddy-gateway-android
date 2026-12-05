@@ -86,8 +86,9 @@ object GatewayConfig {
      * Soft-serve window must cover at least one mirror attempt (~10s) so TiviMate polls
      * during a slow CDN refresh keep getting last-good MEDIA-SEQUENCE instead of blocking
      * on a hub walk that can 504 (ONN/FUSA spinner + stuck-frame storms).
+     * 20s also covers typical TiviMate zap gaps between nearby channels.
      */
-    const val LIVE_SOFT_SERVE_MS = 14_000L
+    const val LIVE_SOFT_SERVE_MS = 20_000L
     /** Soft stale-good window while mirrors are healthy (live segments expire quickly). */
     const val UPSTREAM_STALE_TTL_MS = 45_000L
     const val STALE_STREAM_TTL_MS = 45_000L
@@ -186,7 +187,13 @@ object GatewayConfig {
     const val UPSTREAM_READ_TIMEOUT_SEC = 25L
     const val UPSTREAM_WRITE_TIMEOUT_SEC = 20L
     const val UPSTREAM_CALL_TIMEOUT_SEC = 35L
-    val PREWARM_CHANNEL_IDS = listOf("857", "51", "360")
+    /** Full prewarm set (higher-RAM sticks). Keep modest — each resolve hits CDN. */
+    val PREWARM_CHANNEL_IDS = listOf("51", "1", "70", "100", "333", "689", "794", "857", "360")
+    /**
+     * Memory-lite / ONN staggered prewarm. Smaller than [PREWARM_CHANNEL_IDS] so LMK
+     * survival stays intact while still seeding master-bind cache for common zaps.
+     */
+    val PREWARM_CHANNEL_IDS_LITE = listOf("51", "1", "333", "689", "794")
     val WATCHDOG_PROBE_CHANNEL_IDS = listOf("51", "857")
     /** Known-good channels for outage canary probes and poison-cascade ordering tests. */
     val CANARY_GOOD_CHANNEL_IDS = listOf("51", "857", "360")

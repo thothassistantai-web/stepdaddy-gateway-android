@@ -7,7 +7,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Parses DaddyLive homepage schedule feeds (`cache/tv/tv.json`, `cache/tv2/tv2.json`).
+ * Parses DaddyLive schedule feeds.
+ *
+ * Primary (legacy): `cache/tv/tv.json` + `cache/tv2/tv2.json`.
+ * Fallback (2026+ mirrors): homepage HTML with `/watch.php?id=` channel links
+ * under `schedule__event` blocks — JSON feeds currently 404 on dlhd/thedaddy hosts.
  */
 class DaddyLiveEventResolver(
     private val httpClient: OkHttpClient = defaultClient(),
@@ -16,6 +20,7 @@ class DaddyLiveEventResolver(
         val tvEvents: Int = 0,
         val tv2Events: Int = 0,
         val streamLinks: Int = 0,
+        val fromHtml: Boolean = false,
     )
 
     data class ParsedEvent(
@@ -57,7 +62,92 @@ class DaddyLiveEventResolver(
         val base = dlhdBaseUrl.trimEnd('/')
         val tvJson = fetchJson(SupplementConfig.dlhdTvJsonUrl(base))
         val tv2Json = fetchJson(SupplementConfig.dlhdTv2JsonUrl(base))
-        return parseFeeds(tvJson, tv2Json)
+        val jsonResult = parseFeeds(tvJson, tv2Json)
+        if (jsonResult.first.isNotEmpty()) return jsonResult
+
+        val html = fetchText("$base/") ?: return jsonResult
+        val htmlEvents = parseHomepageHtml(html)
+        if (htmlEvents.isEmpty()) return jsonResult
+        val links = htmlEvents.sumOf { it.streams.size }
+        return htmlEvents to ResolveStats(
+            tvEvents = htmlEvents.size,
+            tv2Events = 0,
+            streamLinks = links,
+            fromHtml = true,
+        )
+    }
+
+    /**
+     * Parses the embedded schedule grid on the DaddyLive homepage.
+     * Expects `schedule__dayTitle`, `schedule__catHeader`, `schedule__eventTitle`,
+     * and `/watch.php?id=` anchors inside `schedule__channels`.
+     */
+    fun parseHomepageHtml(html: String): List<ParsedEvent> {
+        if (html.isBlank()) return emptyList()
+        val events = mutableListOf<ParsedEvent>()
+        var dateKey = "schedule"
+        var category = "Events"
+
+        // Walk coarse day → category → event chunks via lightweight regex scans.
+        val dayPattern = Regex(
+            """class="schedule__dayTitle"[^>]*>\s*([^<]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+        val catPattern = Regex(
+            """class="schedule__catHeader"[^>]*>[\s\S]*?class="card__meta"[^>]*>\s*([^<]+)""",
+            RegexOption.IGNORE_CASE,
+        )
+        val eventPattern = Regex(
+            """class="schedule__event"[^>]*>[\s\S]*?class="schedule__time"[^>]*data-time="([^"]*)"[^>]*>[\s\S]*?class="schedule__eventTitle"[^>]*>\s*([^<]+)[\s\S]*?class="schedule__channels"[^>]*>([\s\S]*?)</div>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val watchPattern = Regex(
+            """href="/watch\.php\?id=(\d+)"[^>]*title="([^"]*)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        // Collect marker positions so we can assign day/category context.
+        data class Marker(val index: Int, val kind: String, val value: String)
+        val markers = mutableListOf<Marker>()
+        dayPattern.findAll(html).forEach { markers += Marker(it.range.first, "day", it.groupValues[1].trim()) }
+        catPattern.findAll(html).forEach { markers += Marker(it.range.first, "cat", it.groupValues[1].trim()) }
+        markers.sortBy { it.index }
+
+        var markerIdx = 0
+        for (match in eventPattern.findAll(html)) {
+            val at = match.range.first
+            while (markerIdx < markers.size && markers[markerIdx].index < at) {
+                when (markers[markerIdx].kind) {
+                    "day" -> dateKey = markers[markerIdx].value.ifBlank { dateKey }
+                    "cat" -> category = markers[markerIdx].value.ifBlank { category }
+                }
+                markerIdx++
+            }
+            val timeLabel = match.groupValues[1].trim().ifEmpty { "Live" }
+            val title = match.groupValues[2].trim()
+            if (title.isEmpty()) continue
+            val channelsHtml = match.groupValues[3]
+            val streams = watchPattern.findAll(channelsHtml).mapNotNull { wm ->
+                val id = wm.groupValues[1].trim()
+                if (id.isEmpty()) return@mapNotNull null
+                ParsedStream(
+                    label = wm.groupValues[2].trim().ifEmpty { "Link" },
+                    channelId = id,
+                    source = StreamSource.TV,
+                )
+            }.toList()
+            if (streams.isEmpty()) continue
+            events += ParsedEvent(
+                category = category.ifBlank { "Events" },
+                dateKey = dateKey,
+                timeLabel = timeLabel,
+                title = title,
+                league = SpecialEventSort.leagueFromCategoryOrTitle(category, title),
+                streams = streams,
+                live = timeLabel.equals("live", ignoreCase = true),
+            )
+        }
+        return events
     }
 
     fun parseFeeds(
@@ -158,10 +248,13 @@ class DaddyLiveEventResolver(
     private fun streamSourceFor(channelId: String, defaultSource: StreamSource): StreamSource =
         if (channelId.all { it.isDigit() }) StreamSource.TV else defaultSource
 
-    private fun fetchJson(url: String): String? {
+    private fun fetchJson(url: String): String? = fetchText(url)
+
+    private fun fetchText(url: String): String? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", SupplementConfig.USER_AGENT)
+            .header("Accept", "text/html,application/json,*/*")
             .get()
             .build()
         return runCatching {

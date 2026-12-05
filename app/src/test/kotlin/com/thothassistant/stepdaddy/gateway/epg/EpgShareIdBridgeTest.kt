@@ -19,6 +19,22 @@ class EpgShareIdBridgeTest {
     }
 
     @Test
+    fun expandFromBridge_mapsMgmPlusHdUs2WithPlusSign() {
+        val expansion = EpgShareIdBridge.expandFromBridge(
+            feedIdsByPlaylistId = mapOf(
+                "MGM+.HD.us2" to listOf("MGM+.HD.us2", "MGMPlus.us"),
+                "MGMPlus.us" to listOf("MGM+.HD.(Pacific).us2", "MGM+.HD.us2", "MGMPlus.us"),
+            ),
+            playlistTvgIds = setOf("MGM+.HD.us2"),
+        )
+        assertTrue(expansion.lookupIds.contains("MGM+.HD.us2"))
+        assertEquals(
+            "MGM+.HD.us2",
+            EpgTvgIdMatcher.canonicalPlaylistId(expansion, "MGM+.HD.us2"),
+        )
+    }
+
+    @Test
     fun expandFromBridge_mapsHbo2EasternHdBeforePacific() {
         val expansion = EpgShareIdBridge.expandFromBridge(
             feedIdsByPlaylistId = mapOf(

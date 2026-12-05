@@ -1,11 +1,14 @@
 package com.thothassistant.stepdaddy.gateway.upstream
 
 import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.GZIPInputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
+import okio.Buffer
 
 /**
  * DaddyLive CDN (edge.*.sbs) wraps MPEG-TS fragments inside PNG/WebP containers
@@ -13,6 +16,7 @@ import java.util.zip.InflaterInputStream
  * ExoPlayer/TiviMate cannot — returning raw PNG causes ParserException.
  */
 object HlsImageSegmentUnwrapper {
+    private const val MAX_DECODED_BYTES = 12 * 1024 * 1024
     private val TSGZ = byteArrayOf(84, 73, 75, 84, 73, 75, 84, 83, 71, 90)
     private val TRAW = byteArrayOf(84, 73, 75, 84, 73, 75, 82, 65, 87)
     private val TPIX = byteArrayOf(84, 73, 75, 84, 73, 75, 80, 88)
@@ -85,10 +89,10 @@ object HlsImageSegmentUnwrapper {
             val tag = String(bytes, off, 4, Charsets.US_ASCII)
             val n = dv.getInt(off + 4)
             off += 8
-            if (n < 0 || off + n > bytes.size) return null
+            if (n < 0 || n > bytes.size - off) return null
             if (tag == "EXIF") {
                 val data = bytes.copyOfRange(off, off + n)
-                if (data.size >= 188 && data[0] == 0x47.toByte() && data[188] == 0x47.toByte()) {
+                if (data.size > 188 && data[0] == 0x47.toByte() && data[188] == 0x47.toByte()) {
                     return data
                 }
                 return null
@@ -128,7 +132,7 @@ object HlsImageSegmentUnwrapper {
             if (rgb[k] != TPIX[k]) return null
         }
         val n = ByteBuffer.wrap(rgb, 8, 4).order(ByteOrder.BIG_ENDIAN).int
-        if (n <= 0 || 12 + n > rgb.size) return null
+        if (n <= 0 || n > rgb.size - 12) return null
         val gz = rgb.copyOfRange(12, 12 + n)
         if (gz.size < 2 || gz[0] != 0x1f.toByte() || gz[1] != 0x8b.toByte()) return null
         val ts = runCatching { gunzip(gz) }.getOrNull() ?: return null
@@ -153,6 +157,7 @@ object HlsImageSegmentUnwrapper {
             val data = bytes.copyOfRange(off + 8, off + 8 + len)
             when (type) {
                 "IHDR" -> {
+                    if (data.size != 13) return null
                     val hd = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
                     width = hd.int
                     height = hd.int
@@ -170,6 +175,10 @@ object HlsImageSegmentUnwrapper {
         }
         if (width <= 0 || height <= 0 || depth != 8 || interlace != 0) return null
         if (colorType != 2 && colorType != 6) return null
+        val bpp = if (colorType == 6) 4 else 3
+        val rowBytes = width.toLong() * bpp + 1L
+        if (rowBytes > MAX_DECODED_BYTES || height > MAX_DECODED_BYTES / rowBytes) return null
+        val scanlineBytes = (rowBytes * height).toInt()
         val zlen = idats.sumOf { it.size }
         val zbuf = ByteArray(zlen)
         var zoff = 0
@@ -177,25 +186,23 @@ object HlsImageSegmentUnwrapper {
             System.arraycopy(part, 0, zbuf, zoff, part.size)
             zoff += part.size
         }
-        val raw = inflateZlib(zbuf) ?: return null
-        val bpp = if (colorType == 6) 4 else 3
+        val raw = inflateZlib(zbuf, scanlineBytes) ?: return null
+        if (raw.size != scanlineBytes) return null
         val stride = width * bpp
         val rgb = ByteArray(width * height * 3)
         var src = 0
         var dst = 0
         var prev = ByteArray(stride)
+        var recon = ByteArray(stride)
         for (y in 0 until height) {
             if (src + 1 + stride > raw.size) return null
             val filter = raw[src].toInt() and 0xff
             src++
-            val row = raw.copyOfRange(src, src + stride)
-            src += stride
-            val recon = ByteArray(stride)
             for (i in 0 until stride) {
                 val a = if (i >= bpp) recon[i - bpp].toInt() and 0xff else 0
                 val b = prev[i].toInt() and 0xff
                 val c = if (i >= bpp) prev[i - bpp].toInt() and 0xff else 0
-                var v = row[i].toInt() and 0xff
+                var v = raw[src + i].toInt() and 0xff
                 when (filter) {
                     1 -> v = (v + a) and 0xff
                     2 -> v = (v + b) and 0xff
@@ -218,7 +225,10 @@ object HlsImageSegmentUnwrapper {
                     i += 4
                 }
             }
+            src += stride
+            val next = prev
             prev = recon
+            recon = next
         }
         return rgb
     }
@@ -235,13 +245,29 @@ object HlsImageSegmentUnwrapper {
         }
     }
 
-    private fun inflateZlib(data: ByteArray): ByteArray? =
+    private fun inflateZlib(data: ByteArray, expectedBytes: Int): ByteArray? =
         runCatching {
-            InflaterInputStream(ByteArrayInputStream(data), Inflater()).use { it.readBytes() }
+            val inflater = Inflater()
+            try {
+                InflaterInputStream(ByteArrayInputStream(data), inflater).use { it.readLimited(expectedBytes) }
+            } finally {
+                inflater.end()
+            }
         }.getOrNull()
 
     private fun gunzip(data: ByteArray): ByteArray =
-        GZIPInputStream(ByteArrayInputStream(data)).use { it.readBytes() }
+        GZIPInputStream(ByteArrayInputStream(data)).use { it.readLimited(MAX_DECODED_BYTES) }
+
+    private fun InputStream.readLimited(maxBytes: Int): ByteArray {
+        val buffer = Buffer()
+        val chunk = ByteArray(8192)
+        while (buffer.size <= maxBytes) {
+            val read = read(chunk, 0, minOf(chunk.size.toLong(), maxBytes + 1L - buffer.size).toInt())
+            if (read < 0) return buffer.readByteArray()
+            buffer.write(chunk, 0, read)
+        }
+        throw IOException("decoded media exceeds size limit")
+    }
 
     private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
         if (needle.isEmpty() || haystack.size < needle.size) return -1

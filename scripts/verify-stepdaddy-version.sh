@@ -57,7 +57,7 @@ check_contains "${CANONICAL}" "VERSION_CODE=${EXPECTED_CODE}" "STEPDADDY_VERSION
 check_contains "${ROOT}/VERSION" "STEPDADDY_VERSION=${EXPECTED_VERSION}" "VERSION"
 check_contains "${ROOT}/app/build.gradle.kts" "readStepdaddyVersionProp(\"STEPDADDY_VERSION\", \"${EXPECTED_VERSION}\")" "gradle STEPDADDY_VERSION default"
 check_contains "${ROOT}/app/build.gradle.kts" "readStepdaddyVersionProp(\"VERSION_CODE\", \"${EXPECTED_CODE}\")" "gradle VERSION_CODE default"
-check_contains "${ROOT}/app/build.gradle.kts" "tivimate-daddy-v\${stepdaddyVersionName}" "gradle tivimate release tag"
+check_contains "${ROOT}/app/build.gradle.kts" "tivimate-daddy-v\${tiviMatePatchVersion}" "independent companion release tag"
 check_contains "${ROOT}/release/update-manifest.json" "\"versionName\": \"${EXPECTED_VERSION}\"" "update-manifest versionName"
 check_contains "${ROOT}/release/update-manifest.json" "\"versionCode\": ${EXPECTED_CODE}" "update-manifest versionCode"
 check_contains "${ROOT}/release/update-manifest.json" "/v${EXPECTED_VERSION}/" "update-manifest apkUrl tag"

@@ -1,6 +1,6 @@
 {
   "generated_at": "2026-08-23T03:55:26.848204+00:00",
-  "bridge_count": 815,
+  "bridge_count": 854,
   "bridge": {
     "13.tv.HD.pl": [
       "13.tv.HD.pl"
@@ -44,7 +44,8 @@
       "A.and.E.HD.East.us2"
     ],
     "ABC.us": [
-      "ABC.TV.cz"
+      "ABC.National.Feed.us2",
+      "ABC.National.Feed.Pacific.us2"
     ],
     "AbuDhabiSports1.ae": [
       "Abu.Dhabi.Sports.1.ae"
@@ -831,7 +832,7 @@
       "Court.TV.us2"
     ],
     "CrimePlusInvestigation.us": [
-      "Crime+Investigation.nl"
+      "Crime.and.Investigation.Network.HD.us2"
     ],
     "CSPAN.us": [
       "CSPAN.us2"
@@ -1507,33 +1508,8 @@
       "HBO.Zone.HD.us2"
     ],
     "HGTV.us": [
-      "HGTV.HD.pl",
-      "HGTV.uk",
-      "HGTV.it",
-      "HGTV.pt",
-      "HGTV.nl",
-      "HGTV.pl",
-      "HGTV.cz",
-      "HGTV.hu",
-      "HGTV.HD.ro",
-      "HGTV.hr",
-      "HGTV.lt",
-      "HGTV.HD.lv",
-      "HGTV.HD.cy",
-      "HGTV.HD.mt",
-      "HGTV.co",
-      "HGTV.HD.uy",
-      "HGTV..uy",
-      "HGTV.au",
-      "HGTV.nz",
-      "HGTV.HD.my",
-      "HGTV.(HD).sg",
-      "HGTV.HD.ph",
-      "HGTV.ph",
-      "HGTV.id",
-      "HGTV.za",
-      "Hgtv.Hd.ph",
-      "HGTV.(HD).ro"
+      "Home.and.Garden.Television.HD.us2",
+      "Home.and.Garden.Television.HD.(Pacific).us2"
     ],
     "History.us": [
       "History.HD.us2",
@@ -2933,7 +2909,7 @@
       "Sky.Witness.ie"
     ],
     "SmithsonianChannel.us": [
-      "Smithsonian.Channel.ca2"
+      "Smithsonian.HD.Network.us2"
     ],
     "SonySportsTen1.in": [
       "Sony.Ten.1.HD.in",
@@ -3131,12 +3107,7 @@
       "TBSニュースバード.jp"
     ],
     "TCM.us": [
-      "TCM.es",
-      "TCM.cz",
-      "TCM.gr",
-      "TCM.(TCM).pe",
-      "TCM..uy",
-      "TCM.uy"
+      "Turner.Classic.Movies.HD.us2"
     ],
     "TCT.us": [
       "TCT.us2"
@@ -3160,12 +3131,8 @@
       "Teledeporte.es"
     ],
     "Telemundo.us": [
-      "TELEMUNDO.HD..uy",
-      "Telemundo.co",
-      "TELEMUNDO.(Telemundo).pe",
-      "TELEMUNDO.HD.uy",
-      "TELEMUNDO..uy",
-      "TeleMundo.ng"
+      "Telemundo.Satellite.Feed.us2",
+      "Telemundo.Satellite.Feed.Pacific.us2"
     ],
     "TennisChannel.us": [
       "Tennis.Channel.HD.us2"
@@ -3315,7 +3282,8 @@
       "TUDN.us2"
     ],
     "TUDN.us": [
-      "TUDN.us2"
+      "TUDN.us2",
+      "TUDN.us"
     ],
     "TV.Land.HD.us2": [
       "TV.Land.HD.us2"
@@ -3409,7 +3377,8 @@
       "UniMas.us2"
     ],
     "Univision.us": [
-      "UNIVISION.HD.uy"
+      "Univision.Network.HD.us2",
+      "Univision.Network.(Pacific).us2"
     ],
     "US41000060J": [
       "WAPA-DT.us_locals1"
@@ -3584,7 +3553,7 @@
       "WGBO-DT.us_locals1"
     ],
     "WGENTV82.us": [
-      "Headline.News.in"
+      "HLN.HD.us2"
     ],
     "WGGSTV161.us": [
       "WGGS-DT.us_locals1"
@@ -3850,6 +3819,154 @@
     ],
     "ערוץ.14.HD.il": [
       "ערוץ.14.HD.il"
+    ],
+    "MGMPlus.us": [
+      "MGM+.HD.us2",
+      "MGM+.HD.(Pacific).us2",
+      "MGMPlus.us"
+    ],
+    "MGM+.HD.us2": [
+      "MGM+.HD.us2",
+      "MGM+.HD.(Pacific).us2",
+      "MGMPlus.us"
+    ],
+    "LifetimeMovieNetwork.us": [
+      "LMN.HD.us2",
+      "LMN.HD.(Pacific).us2",
+      "LifetimeMovieNetwork.us"
+    ],
+    "LMN.HD.us2": [
+      "LMN.HD.us2",
+      "LMN.HD.(Pacific).us2",
+      "LifetimeMovieNetwork.us"
+    ],
+    "Reelz.us": [
+      "ReelzChannel.HD.us2",
+      "Reelz.us"
+    ],
+    "ReelzChannel.HD.us2": [
+      "ReelzChannel.HD.us2"
+    ],
+    "HallmarkMoviesMysteries.us": [
+      "Hallmark.Mystery.HD.us2",
+      "HallmarkMoviesMysteries.us"
+    ],
+    "Hallmark.Mystery.HD.us2": [
+      "Hallmark.Mystery.HD.us2"
+    ],
+    "WhitewaterEducationTelevision.us": [
+      "WE.tv.HD.us2"
+    ],
+    "WE.tv.HD.us2": [
+      "WE.tv.HD.us2"
+    ],
+    "TUDN.us2": [
+      "TUDN.us2"
+    ],
+    "Home.and.Garden.Television.HD.us2": [
+      "Home.and.Garden.Television.HD.us2",
+      "Home.and.Garden.Television.HD.(Pacific).us2"
+    ],
+    "FamilyEntertainmentTV.us": [
+      "Family.Entertainment.Television.us2"
+    ],
+    "Family.Entertainment.Television.us2": [
+      "Family.Entertainment.Television.us2"
+    ],
+    "Turner.Classic.Movies.HD.us2": [
+      "Turner.Classic.Movies.HD.us2"
+    ],
+    "Paramount+.with.Showtime.HD.us2": [
+      "Paramount+.with.Showtime.HD.us2"
+    ],
+    "Starz.Kids.HD.us2": [
+      "Starz.Kids.HD.us2"
+    ],
+    "WZRB471.us": [
+      "ION.Television.HD.us2"
+    ],
+    "ION.Television.HD.us2": [
+      "ION.Television.HD.us2"
+    ],
+    "ABC.National.Feed.us2": [
+      "ABC.National.Feed.us2"
+    ],
+    "NBC.us": [
+      "NBC.East.Stream.us2"
+    ],
+    "NBC.East.Stream.us2": [
+      "NBC.East.Stream.us2"
+    ],
+    "WBNGTV122.us": [
+      "CW.us2",
+      "CW.Plus.East.us2"
+    ],
+    "CW.us2": [
+      "CW.us2"
+    ],
+    "HLN.HD.us2": [
+      "HLN.HD.us2"
+    ],
+    "PBS.us": [
+      "PBS.Stream.us2"
+    ],
+    "PBS.Stream.us2": [
+      "PBS.Stream.us2"
+    ],
+    "HeroesIcons.us": [
+      "Heroes.and.Icons.Network.SD.us2"
+    ],
+    "Heroes.and.Icons.Network.SD.us2": [
+      "Heroes.and.Icons.Network.SD.us2"
+    ],
+    "Crime.and.Investigation.Network.HD.us2": [
+      "Crime.and.Investigation.Network.HD.us2"
+    ],
+    "Smithsonian.HD.Network.us2": [
+      "Smithsonian.HD.Network.us2"
+    ],
+    "Telemundo.Satellite.Feed.us2": [
+      "Telemundo.Satellite.Feed.us2"
+    ],
+    "Univision.Network.HD.us2": [
+      "Univision.Network.HD.us2"
+    ],
+    "RacerNetwork.us": [
+      "RACER.Network.HD.us2"
+    ],
+    "RACER.Network.HD.us2": [
+      "RACER.Network.HD.us2"
+    ],
+    "MASN.us": [
+      "MASN.-.Mid.Atlantic.Sports.Network.us2"
+    ],
+    "MASN.-.Mid.Atlantic.Sports.Network.us2": [
+      "MASN.-.Mid.Atlantic.Sports.Network.us2"
+    ],
+    "SportsNetNewYork.us": [
+      "SNY.SportsNet.New.York.HD.us2"
+    ],
+    "SNY.SportsNet.New.York.HD.us2": [
+      "SNY.SportsNet.New.York.HD.us2"
     ]
-  }
+  },
+  "NBCUniverso.us": [
+    "UNIVERSO.HD.us2"
+  ],
+  "WWHO61.us": [
+    "WABC-DT.us_locals1"
+  ],
+  "Showtime.us": [
+    "Paramount+.with.Showtime.HD.us2"
+  ],
+  "SpectrumSportsNetLA.us": [
+    "Spectrum.SportsNet.LA.Dodgers.HD.us2"
+  ],
+  "SpectrumSportsNet.us": [
+    "Spectrum.SportsNet.Lakers.HD.us2"
+  ],
+  "NBCSportsPhiladelphiaPlus.us": [
+    "WCAU-DT.us_locals1",
+    "NBC.Sports.Philadelphia.Plus.us2"
+  ]
 }

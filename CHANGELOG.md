@@ -7,6 +7,42 @@ Versioning follows [Semantic Versioning](https://semver.org/) for `versionName` 
 
 ## [Unreleased]
 
+## [3.0.79] - 2026-12-05
+
+### Fixed
+
+- Forward ordinary MPEG-TS and fragmented MP4 in small chunks instead of buffering each full segment.
+- Bound inspected and decoded media, and release upstream connections and playback slots after stalls or client disconnects.
+- Respect provider retry delays and avoid repetitive playlist-cache resets during outages.
+- Preserve 3.0.78's Global Free TV and NTV mirror support and its disabled-by-default Dulo setting.
+
+## [3.0.78] - 2026-11-18
+
+### Changed
+
+- **Retire dulo.cx** as an active supplement default (force-off migration + Settings label). Keep code for manual re-enable only.
+- **ntv catalog** paginates `/api/get-channels` and fails over to **ntv.st** (same cdnlive/hesgoales servers; dlhd ignored as DaddyLive dupes).
+
+### Added
+
+- **Global Free TV** supplement (`api.globalfreetv.com`) — unique HLS rows + DaddyLive fallback mirrors (cap 250 after dedup).
+
+### Release
+
+- Publish signed debug/release APK; OTA manifest **30078**.
+
+## [3.0.76] - 2026-11-18
+
+### Fixed
+
+- Loopback `/health` clients use `Proxy.NO_PROXY` so a dead system `http_proxy` cannot fake Offline with HTTP 501.
+- Faster TiviMate channel changes on ONN/memory-lite: enable staggered stream prewarm (was skipped entirely), neighbor ±1/±2 warm, and first-segment tip prefetch after resolve.
+- Soft-serve window raised **14s → 20s** so nearby zaps keep last-good manifests during CDN refresh.
+
+### Release
+
+- Publish signed release APK + versionless stable asset; OTA manifest **30076**.
+
 ## [3.0.75] - 2026-11-11
 
 ### Fixed

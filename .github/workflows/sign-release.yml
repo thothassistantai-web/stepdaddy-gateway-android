@@ -1,76 +1,181 @@
-name: Verify and sign 3.0.74
+name: Verify, sign, and publish StepDaddy Gateway 3.0.79
+
 on:
-  push:
-    branches: [build/sign-3.0.74]
   workflow_dispatch:
+  push:
+    branches: [build/sign-3.0.79]
+
 permissions:
   contents: read
+
 jobs:
-  release:
+  verify-and-sign:
+    if: github.repository == 'thothassistantai-web/stepdaddy-gateway-android' && github.ref == 'refs/heads/build/sign-3.0.79'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
-      - name: Install Android build components
-        run: sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
-      - name: Restore signing key and verify certificate
+      - name: Verify source and test both variants before opening the signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+          grep -Fxq 'STEPDADDY_VERSION=3.0.79' STEPDADDY_VERSION
+          grep -Fxq 'VERSION_CODE=30079' STEPDADDY_VERSION
+          test -f app/src/main/kotlin/com/thothassistant/stepdaddy/gateway/upstream/GlobalFreeTvSource.kt
+          grep -RqF 'ntv.st' app/src/main/kotlin
+          test -f app/src/test/kotlin/com/thothassistant/stepdaddy/gateway/routes/SegmentResponsesTest.kt
+          bash ./gradlew --no-daemon :app:testDebugUnitTest :app:testReleaseUnitTest
+      - name: Sign stable APK and bundle, then verify signing identity
+        shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        shell: bash
         run: |
           set -euo pipefail
           umask 077
+          test ! -e keystore.properties
+          export RELEASE_KEY_FILE="$(mktemp "$RUNNER_TEMP/stepdaddy-signing.XXXXXXXX")"
+          trap 'rm -f "$RELEASE_KEY_FILE" keystore.properties' EXIT
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD KEY_ALIAS; do
+            if [[ -z "${!name:-}" ]]; then
+              printf 'Missing required signing secret: %s\n' "$name" >&2
+              exit 1
+            fi
+          done
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RELEASE_KEY_FILE"
           python3 - <<'PY'
-          import base64, os
+          import os
           from pathlib import Path
-          for name in ('KEYSTORE_BASE64', 'STORE_PASSWORD', 'KEY_PASSWORD', 'KEY_ALIAS'):
-              if not os.environ.get(name):
-                  raise SystemExit('Missing signing secret: ' + name)
-          Path('keystore').mkdir(exist_ok=True)
-          Path('keystore/stepdaddy-release.jks').write_bytes(base64.b64decode(os.environ['KEYSTORE_BASE64'], validate=False))
+
           def escape(value):
-              return value.replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t').replace(' ', '\\ ')
-          props = {'storeFile': 'keystore/stepdaddy-release.jks', 'storePassword': os.environ['STORE_PASSWORD'], 'keyAlias': os.environ['KEY_ALIAS'], 'keyPassword': os.environ['KEY_PASSWORD']}
-          Path('keystore.properties').write_text(''.join(k + '=' + escape(v) + '\n' for k, v in props.items()))
+              return value.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n").replace(" ", "\\ ")
+
+          names = {
+              "storeFile": "RELEASE_KEY_FILE",
+              "storePassword": "STORE_PASSWORD",
+              "keyAlias": "KEY_ALIAS",
+              "keyPassword": "KEY_PASSWORD",
+          }
+          Path("keystore.properties").write_text("".join(f"{k}={escape(os.environ[v])}\n" for k, v in names.items()))
           PY
-          keytool -exportcert -keystore keystore/stepdaddy-release.jks -alias "$KEY_ALIAS" -storepass:env STORE_PASSWORD -file "$RUNNER_TEMP/release-cert.der"
-          actual=$(sha256sum "$RUNNER_TEMP/release-cert.der" | cut -d' ' -f1)
-          test "$actual" = '9491418c31b1a9a36084d8bd97f2e080e41e926c460aded55ef22fe46ec33975'
-          echo 'Signing certificate matches the documented release identity.'
-      - name: Build signed APK
-        run: bash ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease
-      - name: Verify signed artifact and version
+          # The key file and properties are available only for this build step.
+          unset KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD KEY_ALIAS
+          bash ./gradlew --no-daemon :app:assembleRelease :app:bundleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          aab=app/build/outputs/bundle/release/app-release.aab
+          expected=9491418c31b1a9a36084d8bd97f2e080e41e926c460aded55ef22fe46ec33975
+          signer="$("$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$apk")"
+          grep -Fxq "Signer #1 certificate SHA-256 digest: $expected" <<<"$signer"
+          test "$(grep -c 'certificate SHA-256 digest:' <<<"$signer")" -eq 1
+          badging="$("$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk")"
+          grep -q "^package: name='com.thothassistant.stepdaddy.gateway' versionCode='30079' versionName='3.0.79'" <<<"$badging"
+          jarsigner -verify "$aab"
+          bundle_signer="$(keytool -J-Duser.language=en -printcert -jarfile "$aab" | awk '/^[[:space:]]*SHA256: / {gsub(/:/,"",$2); print tolower($2)}')"
+          test "$bundle_signer" = "$expected"
+          mkdir -p signed-artifact
+          cp "$apk" signed-artifact/stepdaddy-gateway-3.0.79-release.apk
+          cp "$apk" signed-artifact/stepdaddy-gateway-release.apk
+          cp "$aab" signed-artifact/stepdaddy-gateway-3.0.79.aab
+          git rev-parse HEAD > signed-artifact/SOURCE-COMMIT
+          cd signed-artifact
+          sha256sum *.apk *.aab > SHA256SUMS
+      - name: Upload verified candidate without publishing or moving any tags
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stepdaddy-gateway-3.0.79-signed
+          path: signed-artifact/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-verified-release:
+    needs: verify-and-sign
+    if: github.repository == 'thothassistantai-web/stepdaddy-gateway-android' && github.ref == 'refs/heads/build/sign-3.0.79'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stepdaddy-gateway-3.0.79-signed
+          path: signed-artifact
+      - name: Stage and verify all release assets
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p signed-artifact
-          apk=app/build/outputs/apk/release/app-release.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk" | tee signed-artifact/signature.txt
-          grep -q 'Signer #1 certificate SHA-256 digest: 9491418c31b1a9a36084d8bd97f2e080e41e926c460aded55ef22fe46ec33975' signed-artifact/signature.txt
-          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$apk" > signed-artifact/badging.txt
-          grep -q "package: name='com.thothassistant.stepdaddy.gateway' versionCode='30074' versionName='3.0.74'" signed-artifact/badging.txt
-          cp "$apk" signed-artifact/stepdaddy-gateway-3.0.74-release.apk
-          cd signed-artifact
-          sha256sum stepdaddy-gateway-3.0.74-release.apk > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stepdaddy-gateway-3.0.74-signed
-          path: signed-artifact/
-          retention-days: 14
-          if-no-files-found: error
-      - name: Remove temporary signing files
-        if: always()
-        run: rm -f keystore/stepdaddy-release.jks keystore.properties "$RUNNER_TEMP/release-cert.der"
+          repo=thothassistantai-web/stepdaddy-gateway-android
+          tag=v3.0.79
+          previous=v3.0.78
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to overwrite it." >&2
+            exit 1
+          fi
+          test "$(gh api "repos/$repo/releases/latest" --jq '.tag_name')" = "$previous"
+          test "$(cat signed-artifact/SOURCE-COMMIT)" = "$GITHUB_SHA"
+          (cd signed-artifact && sha256sum -c SHA256SUMS)
+          # Keep the existing debug signing identity. The versionless debug download
+          # stays on the last published debug build; it is not advertised as 3.0.79 OTA.
+          mkdir -p previous-assets
+          gh release download "$previous" --repo "$repo" --dir previous-assets \
+            --pattern 'stepdaddy-gateway-debug.apk' --pattern 'AFTV-CODES.md' --pattern 'aftv-codes.json'
+          printf '%s  %s\n' 0c4807e2c1de6f6d8cd1fd45db7fad3f2946af559e00691b2aab25a3f2983266 previous-assets/stepdaddy-gateway-debug.apk | sha256sum -c -
+          mkdir -p release-upload
+          cp signed-artifact/*.apk signed-artifact/*.aab release-upload/
+          cp previous-assets/stepdaddy-gateway-debug.apk previous-assets/AFTV-CODES.md previous-assets/aftv-codes.json release-upload/
+          cp release/domain-relay.json release/runtime-tune.json release/vod-catalog-relay.json release-upload/
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root = Path("release-upload")
+          apk = root / "stepdaddy-gateway-3.0.79-release.apk"
+          manifest = {
+              "versionName": "3.0.79",
+              "versionCode": 30079,
+              "apkUrl": "https://github.com/thothassistantai-web/stepdaddy-gateway-android/releases/download/v3.0.79/" + apk.name,
+              "apkSha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
+              "releaseNotes": "Reduces playback buffering and recovers more cleanly from stalled or disconnected streams.",
+              "updateType": "optional",
+              "mandatory": False,
+          }
+          (root / "update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          (cd release-upload && sha256sum *.apk *.aab *.json *.md > SHA256SUMS)
+          cp release/RELEASE-NOTES-3.0.79.md publish-notes.md
+          printf '\nThe legacy versionless debug download stays at 3.0.78. The new 3.0.79 APK is for the stable package.\n' >> publish-notes.md
+      - name: Verify the draft upload before making it the latest release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=thothassistantai-web/stepdaddy-gateway-android
+          tag=v3.0.79
+          gh release create "$tag" --repo "$repo" --draft --target "$GITHUB_SHA" \
+            --title 'StepDaddy Gateway 3.0.79' --notes-file publish-notes.md release-upload/*
+          gh release view "$tag" --repo "$repo" --json isDraft,targetCommitish \
+            --jq '[.isDraft,.targetCommitish] | @tsv' | grep -Fxq "$(printf 'true\t%s' "$GITHUB_SHA")"
+          mkdir -p verified-draft
+          gh release download "$tag" --repo "$repo" --dir verified-draft
+          cmp release-upload/SHA256SUMS verified-draft/SHA256SUMS
+          (cd verified-draft && sha256sum -c SHA256SUMS)
+          test "$(gh api "repos/$repo/releases/latest" --jq '.tag_name')" = v3.0.78
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          test "$(gh api "repos/$repo/releases/latest" --jq '.tag_name')" = "$tag"

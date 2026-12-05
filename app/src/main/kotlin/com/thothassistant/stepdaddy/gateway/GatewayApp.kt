@@ -7,6 +7,7 @@ import com.thothassistant.stepdaddy.gateway.epg.EpgManager
 import com.thothassistant.stepdaddy.gateway.epg.EpgShareIdBridge
 import com.thothassistant.stepdaddy.gateway.epg.EpgStore
 import com.thothassistant.stepdaddy.gateway.epg.TvtvUsEpgFetcher
+import com.thothassistant.stepdaddy.gateway.epg.Us2PremiumEpgCatalog
 import com.thothassistant.stepdaddy.gateway.epg.IptvOrgNameIndex
 import com.thothassistant.stepdaddy.gateway.epg.TvgIdResolver
 import com.thothassistant.stepdaddy.gateway.upstream.CategoryOverrideStore
@@ -220,12 +221,14 @@ class GatewayApp : Application() {
                         channelMetaStore = meta,
                     )
                     val tvtvFetcher = TvtvUsEpgFetcher(this@GatewayApp, store)
+                    val us2Premium = Us2PremiumEpgCatalog(this@GatewayApp, store)
                     _epgManager = EpgManager(
                         store,
                         mapper,
                         _supplementSource!!,
                         bridge,
                         tvtvFetcher,
+                        us2Premium,
                         isGatewayEpgEnabled = { gatewayEnvironment.gatewayEpgEnabled },
                     )
                 }

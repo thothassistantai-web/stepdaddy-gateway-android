@@ -51,7 +51,7 @@ Expect `ok: true`, `starting: false`, and `channels > 0` before importing playli
 
 Full health includes `specialEventGuides`, `dlhdEventStreams`, and `specialEvents` summary (language/region metadata, schedule times, stream health dots 🟢🔴🟡⚪, lifecycle add/remove). DaddyLive schedule only — TheTvApp/xyzstreams removed.
 
-Live backups also expose `freeTvChannels` / `freeTvEnabled` (Free-TV/IPTV USA/CA/UK) and `duloCxChannels` / `duloCxEnabled` (dulo.cx Live TV). See [FMHY-STREAMING-EVAL.md](FMHY-STREAMING-EVAL.md).
+Live backups also expose `freeTvChannels` / `freeTvEnabled` (Free-TV/IPTV USA/CA/UK), `globalFreeTvChannels` / `globalFreeTvEnabled` (Global Free TV HLS directory), and `duloCxChannels` / `duloCxEnabled` (dulo.cx Live TV — **retired/off by default**). ntv.cx catalog fetch also fails over to ntv.st. See [FMHY-STREAMING-EVAL.md](FMHY-STREAMING-EVAL.md).
 
 ## Stream proxies
 

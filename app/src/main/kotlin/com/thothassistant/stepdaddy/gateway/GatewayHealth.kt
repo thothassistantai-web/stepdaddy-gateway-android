@@ -5,10 +5,9 @@ import com.thothassistant.stepdaddy.gateway.model.HealthResponse
 import com.thothassistant.stepdaddy.gateway.model.TivimateSetup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 object GatewayHealth {
@@ -33,10 +32,7 @@ object GatewayHealth {
         val ready: Boolean,
     )
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
-        .readTimeout(READ_TIMEOUT_SEC, TimeUnit.SECONDS)
-        .build()
+    private val http = LoopbackHttp.okHttp(CONNECT_TIMEOUT_SEC, READ_TIMEOUT_SEC)
 
     private val json = Json { ignoreUnknownKeys = true }
 

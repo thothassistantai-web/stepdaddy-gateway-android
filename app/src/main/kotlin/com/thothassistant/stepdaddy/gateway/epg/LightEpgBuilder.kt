@@ -10,6 +10,7 @@ class LightEpgBuilder(
     private val store: EpgStore,
     private val idBridge: EpgShareIdBridge? = null,
     private val tvtvFetcher: TvtvUsEpgFetcher? = null,
+    private val us2PremiumCatalog: Us2PremiumEpgCatalog? = null,
     private val httpClient: OkHttpClient = defaultClient(),
 ) {
   /** Consecutive feed download failures in the current build (resets on success). */
@@ -239,6 +240,24 @@ class LightEpgBuilder(
         android.util.Log.w(
             "LightEpgBuilder",
             "tvtv.us general gap-fill skipped (rate limit exhausted after Eastern pass)",
+        )
+      }
+
+      val premiumGaps = (tvgIds + supplementTvgIds)
+          .filter { it in Us2PremiumEpgConfig.PREMIUM_PLAYLIST_IDS && it !in idsWithProgrammes }
+          .toSet()
+      if (premiumGaps.isNotEmpty() && us2PremiumCatalog != null) {
+        us2PremiumCatalog.mergeGapFill(
+            writer = writer,
+            gapTvgIds = premiumGaps,
+            writtenChannelIds = writtenChannelIds,
+            idsWithProgrammes = idsWithProgrammes,
+            windowStart = windowStart,
+            windowEnd = windowEnd,
+            channelCountRef = { channelCount = it },
+            programmeCountRef = { programmeCount = it },
+            getChannelCount = { channelCount },
+            getProgrammeCount = { programmeCount },
         )
       }
 

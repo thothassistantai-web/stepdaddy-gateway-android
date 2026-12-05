@@ -1,19 +1,19 @@
 {
-  "version": 15,
+  "version": 16,
   "minAppVersion": "3.0.68",
-  "message": "504 fix: balance proxy concurrency and wait times for ONN stability; hedged mirror race enabled",
+  "message": "ONN zap stability: longer upstream wait, longer stream cache TTL, reduce hedged race thrash under playlist-token 403",
   "tune": {
     "contentProxyMaxConcurrent": 3,
-    "contentProxyWaitMs": 3000,
+    "contentProxyWaitMs": 8000,
     "upstreamFetchMaxConcurrent": 2,
-    "upstreamFetchWaitMs": 6000,
-    "streamFetchTimeoutMs": 18000,
-    "mirrorAttemptTimeoutMs": 8000,
+    "upstreamFetchWaitMs": 25000,
+    "streamFetchTimeoutMs": 22000,
+    "mirrorAttemptTimeoutMs": 10000,
     "dlhdRaceTimeoutMs": 20000,
-    "streamCacheTtlMs": 3000,
-    "livePlaylistCacheTtlMs": 3000,
-    "upstreamCacheTtlMs": 3000,
-    "dlhdPkParallelProbeCount": 2,
-    "hedgedMirrorRaceEnabled": true
+    "streamCacheTtlMs": 45000,
+    "livePlaylistCacheTtlMs": 8000,
+    "upstreamCacheTtlMs": 45000,
+    "dlhdPkParallelProbeCount": 1,
+    "hedgedMirrorRaceEnabled": false
   }
 }

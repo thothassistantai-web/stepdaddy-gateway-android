@@ -59,6 +59,16 @@ class DaddyLiveClient(
     private val cacheMutex = Mutex()
     private val healingLock = Any()
     private val upstreamFetchSem = RuntimeTuneRuntime.upstreamFetchLimiter
+    private val zapPrewarm = StreamZapPrewarm(
+        scope = refreshScope,
+        resolve = { channelId ->
+            resolveStream(
+                channelId,
+                useProxy = true,
+                apiUrl = environment.loopbackBase(),
+            )
+        },
+    )
     @Volatile
     private var refreshInFlight = false
     private val streamCache = mutableMapOf<String, CachedManifest>()
@@ -106,6 +116,30 @@ class DaddyLiveClient(
     private val initialLoadGate = CompletableDeferred<Unit>()
 
     fun channelRevision(): Int = channelRevision
+
+    /**
+     * Re-apply [EpgChannelMapper] id/name overrides onto the in-memory channel list so
+     * playlist/EPG consumers see the new tvg-id without a full DaddyLive re-fetch.
+     */
+    fun applyEpgOverrides(): Int {
+        val mapper = epgChannelMapper ?: return 0
+        val current = channels
+        if (current.isEmpty()) return 0
+        var updated = 0
+        val next = current.map { channel ->
+            val override = mapper.tvgIdFor(channel.id, channel.name)?.trim().orEmpty()
+            if (override.isEmpty() || override == channel.tvgId?.trim()) return@map channel
+            updated++
+            channel.copy(tvgId = override)
+        }
+        if (updated > 0) {
+            channels = next
+            channelRevision += 1
+            saveDiskCache()
+            Log.i(TAG, "EPG overrides applied to $updated DaddyLive channels")
+        }
+        return updated
+    }
 
     suspend fun awaitInitialLoad() {
         initialLoadGate.await()
@@ -195,28 +229,22 @@ class DaddyLiveClient(
     }
 
     fun schedulePrewarmDelayed() {
-        if (fireLite) return
         refreshScope.launch {
-            delay(5_000L)
+            // ONN/memory-lite: wait for steady-state so boot LMK window is clear.
+            delay(if (fireLite) 45_000L else 5_000L)
             schedulePrewarm()
         }
     }
 
     fun schedulePrewarm() {
-        if (fireLite) return
         refreshScope.launch {
-            for (channelId in GatewayConfig.PREWARM_CHANNEL_IDS) {
-                runCatching {
-                    resolveStream(
-                        channelId,
-                        useProxy = true,
-                        apiUrl = environment.loopbackBase(),
-                    )
-                }
-                    .onFailure { exc ->
-                        Log.d(TAG, "Prewarm skipped for $channelId: ${exc.message}")
-                    }
+            val ids = if (fireLite) {
+                GatewayConfig.PREWARM_CHANNEL_IDS_LITE
+            } else {
+                GatewayConfig.PREWARM_CHANNEL_IDS
             }
+            val stagger = if (fireLite) StreamZapPrewarm.BOOT_STAGGER_MS else 400L
+            zapPrewarm.warmChannelList(ids, staggerMs = stagger)
         }
     }
 
@@ -335,6 +363,9 @@ class DaddyLiveClient(
         staleGoodCacheStore.saveStream(cacheKey, channelId, rewritten)
         lastUpstreamSuccessMs = savedAt
         lastServedFromStaleCache = false
+        if (useProxy && apiUrl.isNotBlank()) {
+            zapPrewarm.onStreamResolved(channelId, rewritten)
+        }
         return rewritten
     }
 

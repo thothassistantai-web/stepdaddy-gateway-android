@@ -58,6 +58,7 @@ data class AdminSettingsSnapshot(
     val supplementNtvCxEnabled: Boolean,
     val supplementAdultSwimEnabled: Boolean,
     val supplementFreeTvEnabled: Boolean,
+    val supplementGlobalFreeTvEnabled: Boolean,
     val supplementDuloCxEnabled: Boolean,
     val supplementTmdbMoviesEnabled: Boolean,
     val gatewayEpgEnabled: Boolean,
@@ -81,8 +82,9 @@ data class AdminSettingsPatch(
     val supplementNtvCxEnabled: Boolean? = null,
     val supplementAdultSwimEnabled: Boolean? = null,
     val supplementFreeTvEnabled: Boolean? = null,
+    val supplementGlobalFreeTvEnabled: Boolean? = null,
     val supplementDuloCxEnabled: Boolean? = null,
-    /** Optional dulo.cx Live TV Supabase JWT for `/dulo-stream/` playback. */
+    /** Optional dulo.cx Live TV Supabase JWT for `/dulo-stream/` playback (retired). */
     val supplementDuloCxAccessToken: String? = null,
     val supplementTmdbMoviesEnabled: Boolean? = null,
     val gatewayEpgEnabled: Boolean? = null,

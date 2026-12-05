@@ -3,14 +3,17 @@ package com.thothassistant.stepdaddy.gateway.routes
 import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
 import com.thothassistant.stepdaddy.gateway.diagnostics.RuntimeTuneRuntime
 import com.thothassistant.stepdaddy.gateway.diagnostics.StreamDiagnostics
+import com.thothassistant.stepdaddy.gateway.upstream.BodyTooLargeException
 import com.thothassistant.stepdaddy.gateway.upstream.ContentCrypto
-import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveErrorClassifier
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveClient
 import com.thothassistant.stepdaddy.gateway.upstream.GatewayConfig
 import com.thothassistant.stepdaddy.gateway.upstream.HlsImageSegmentUnwrapper
 import com.thothassistant.stepdaddy.gateway.upstream.HttpStatusException
 import com.thothassistant.stepdaddy.gateway.upstream.M3u8Rewriter
-import com.thothassistant.stepdaddy.gateway.upstream.executeAsync
+import com.thothassistant.stepdaddy.gateway.upstream.SegmentFormat
+import com.thothassistant.stepdaddy.gateway.upstream.readLimited
+import com.thothassistant.stepdaddy.gateway.upstream.segmentFormat
+import com.thothassistant.stepdaddy.gateway.upstream.useAsyncResponse
 import com.thothassistant.stepdaddy.gateway.upstream.getText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -20,14 +23,15 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.URL
-import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 class ContentRoutes(
@@ -39,6 +43,11 @@ class ContentRoutes(
     private val dlhdHostCooldownUntilMs = mutableMapOf<String, Long>()
     private val dlhdHostLock = Any()
     private val binaryProxySlots = RuntimeTuneRuntime.contentProxyLimiter
+    private val binaryHttpClient = httpClient.newBuilder()
+        .callTimeout(GatewayConfig.CONTENT_PROXY_SEGMENT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .build()
+    private val refreshLock = Any()
+    private var lastCacheRefreshNanos: Long? = null
 
     suspend fun content(call: ApplicationCall, encryptedPath: String) {
         val upstreamUrl = runCatching { ContentCrypto.decrypt(encryptedPath) }
@@ -52,8 +61,9 @@ class ContentRoutes(
             } else {
                 serveBinary(call, upstreamUrl, referer = upstreamUrl)
             }
+        } catch (exc: CancellationException) {
+            throw exc
         } catch (exc: Exception) {
-            client.recordHealingAction("content_fail ${exc.message?.take(60)}")
             respondContentProxyError(call, exc, fallback = "content_proxy_error")
         }
     }
@@ -75,9 +85,10 @@ class ContentRoutes(
             } else {
                 serveBinary(call, upstreamUrl, referer = embedReferer)
             }
+        } catch (exc: CancellationException) {
+            throw exc
         } catch (exc: Exception) {
-            client.recordHealingAction("vod_content_fail ${exc.message?.take(60)}")
-            respondContentProxyError(call, exc, fallback = "vod_content_proxy_error")
+            respondContentProxyError(call, exc, fallback = "vod_content_proxy_error", refreshLive = false)
         }
     }
 
@@ -85,21 +96,46 @@ class ContentRoutes(
         call: ApplicationCall,
         exc: Exception,
         fallback: String,
+        refreshLive: Boolean = true,
     ) {
-        val retriable = isRetriableContentError(exc)
-        if (retriable) {
-            // Segment 404/403 usually means the cached live media playlist slid off the CDN
-            // window — purge so the player's next manifest refresh re-resolves fresh URLs.
+        val upstreamError = exc as? HttpStatusException
+        val upstreamStatus = upstreamError?.code
+        // A batch of expired live segments should trigger one refresh, not clear every
+        // channel's cache for every failed segment. Outages/timeouts don't imply a stale URL.
+        if (refreshLive && upstreamStatus in setOf(403, 404, 410) && claimCacheRefresh()) {
             client.invalidateFreshStreamCaches()
-            call.response.header(HttpHeaders.RetryAfter, "1")
+        }
+        if (call.response.isCommitted) throw exc
+        val timedOut = exc is InterruptedIOException
+        val retriable = when (exc) {
+            is BodyTooLargeException -> false
+            is HttpStatusException -> upstreamStatus in setOf(403, 404, 408, 410, 425, 429, 500, 502, 503, 504)
+            is IOException -> true
+            else -> false
+        }
+        if (retriable) {
+            val retryAfter = upstreamError?.retryAfter?.trim()?.toLongOrNull()?.coerceAtLeast(1) ?: 1L
+            call.response.header(HttpHeaders.RetryAfter, retryAfter.toString())
         }
         call.respond(
-            if (retriable) HttpStatusCode.ServiceUnavailable else HttpStatusCode.BadGateway,
-            mapOf(
-                "error" to (exc.message ?: fallback),
-                "transient" to retriable,
-            ),
+            when {
+                timedOut -> HttpStatusCode.GatewayTimeout
+                retriable -> HttpStatusCode.ServiceUnavailable
+                else -> HttpStatusCode.BadGateway
+            },
+            mapOf("error" to if (timedOut) "content_proxy_segment_timeout" else fallback, "transient" to retriable),
         )
+    }
+
+    private fun claimCacheRefresh(): Boolean = synchronized(refreshLock) {
+        val now = System.nanoTime()
+        val last = lastCacheRefreshNanos
+        if (last != null && now - last < TimeUnit.SECONDS.toNanos(5)) {
+            false
+        } else {
+            lastCacheRefreshNanos = now
+            true
+        }
     }
 
     suspend fun key(call: ApplicationCall, encryptedUrl: String, encryptedHost: String) {
@@ -122,24 +158,24 @@ class ContentRoutes(
                 .get()
                 .build()
             val bytes = withContext(Dispatchers.IO) {
-                httpClient.executeAsync(request).use { response ->
+                binaryHttpClient.newCall(request).useAsyncResponse { response ->
                     if (!response.isSuccessful) {
                         throw HttpStatusException(
                             code = response.code,
                             url = response.request.url,
                             responseMessage = response.message,
+                            retryAfter = response.header(HttpHeaders.RetryAfter),
                         )
                     }
-                    response.body?.bytes() ?: byteArrayOf()
+                    response.body?.readLimited(response.request.url, 64L * 1024) ?: byteArrayOf()
                 }
             }
             call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
             call.respondBytes(bytes, ContentType.Application.OctetStream)
+        } catch (exc: CancellationException) {
+            throw exc
         } catch (exc: Exception) {
-            call.respond(
-                HttpStatusCode.BadGateway,
-                mapOf("error" to (exc.message ?: "key_proxy_error")),
-            )
+            respondContentProxyError(call, exc, fallback = "key_proxy_error", refreshLive = false)
         }
     }
 
@@ -166,7 +202,11 @@ class ContentRoutes(
                 resolvedHost = runCatching { URL(candidate.url).host }.getOrNull()
                 candidate.cooldownKey?.let { markDlhdHostSuccess(it) }
                 break
+            } catch (exc: CancellationException) {
+                throw exc
             } catch (exc: Exception) {
+                // An explicit provider backoff is not a signal to keep retrying this playlist.
+                if (exc is HttpStatusException && (exc.code == 429 || exc.retryAfter != null)) throw exc
                 lastError = exc
                 candidate.cooldownKey?.let { markDlhdHostFailure(it) }
             }
@@ -222,80 +262,75 @@ class ContentRoutes(
     }
 
     private suspend fun serveBinary(call: ApplicationCall, upstreamUrl: String, referer: String) {
-        val t0 = System.currentTimeMillis()
+        val t0 = System.nanoTime()
+        fun elapsedMs() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
         val outcome = binaryProxySlots.withSlot(
             limit = { GatewayConfig.CONTENT_PROXY_MAX_CONCURRENT },
             waitMs = GatewayConfig.CONTENT_PROXY_WAIT_MS,
         ) {
             try {
-                withTimeout(GatewayConfig.CONTENT_PROXY_SEGMENT_TIMEOUT_MS) {
-                    val request = Request.Builder()
-                        .url(upstreamUrl)
-                        .header("User-Agent", GatewayConfig.USER_AGENT)
-                        .header("Referer", referer)
-                        .header("Accept-Encoding", "identity")
-                        .get()
-                        .build()
-                    val bytes = withContext(Dispatchers.IO) {
-                        httpClient.executeAsync(request).use { response ->
-                            if (!response.isSuccessful) {
-                                throw HttpStatusException(
-                                    code = response.code,
-                                    url = response.request.url,
-                                    responseMessage = response.message,
-                                )
-                            }
-                            val raw = response.body?.bytes() ?: byteArrayOf()
-                            // DaddyLive CDN serves PNG/WebP-wrapped TS; unwrap for ExoPlayer/TiviMate.
-                            HlsImageSegmentUnwrapper.maybeUnwrap(raw)
-                        }
+                val request = Request.Builder()
+                    .url(upstreamUrl)
+                    .header("User-Agent", GatewayConfig.USER_AGENT)
+                    .header("Referer", referer)
+                    .header("Accept-Encoding", "identity")
+                    .get()
+                    .build()
+                binaryHttpClient.newCall(request).useAsyncResponse { response ->
+                    if (!response.isSuccessful) {
+                        throw HttpStatusException(
+                            response.code, response.request.url, response.message, response.header(HttpHeaders.RetryAfter),
+                        )
                     }
+                    val body = response.body ?: throw IOException("empty upstream segment")
+                    val source = body.source()
+                    val format = withContext(Dispatchers.IO) { segmentFormat(source) }
+                    val inspected = if (format == SegmentFormat.NEEDS_INSPECTION) {
+                        val limit = if (GatewayConfig.memoryLiteActive) 6L * 1024 * 1024 else 12L * 1024 * 1024
+                        withContext(Dispatchers.IO) {
+                            val raw = body.readLimited(response.request.url, limit)
+                            val output = HlsImageSegmentUnwrapper.maybeUnwrap(raw)
+                            output to (output !== raw)
+                        }
+                    } else null
+                    val ts = format == SegmentFormat.MPEG_TS || inspected?.first?.firstOrNull() == 0x47.toByte()
+                    val contentType = if (ts) ContentType("video", "mp2t") else ContentType.Application.OctetStream
                     call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
                     call.response.header(HttpHeaders.CacheControl, "no-cache")
-                    // Help Media3/ExoPlayer (Stremio) treat unwrapped segments as MPEG-TS, not image/*.
-                    val contentType =
-                        if (bytes.isNotEmpty() && bytes[0] == 0x47.toByte()) {
-                            ContentType("video", "mp2t")
-                        } else if (HlsImageSegmentUnwrapper.looksWrapped(bytes)) {
-                            // Unwrap failed — still avoid advertising image/webp to ExoPlayer.
-                            ContentType.Application.OctetStream
-                        } else {
-                            ContentType.Application.OctetStream
-                        }
-                    call.response.header(HttpHeaders.ContentType, contentType.toString())
-                    call.respondBytes(bytes, contentType)
+                    if (inspected != null) {
+                        if (inspected.first.isEmpty()) throw IOException("empty upstream segment")
+                        call.respondBytes(inspected.first, contentType)
+                    } else {
+                        if (source.buffer.size == 0L) throw IOException("empty upstream segment")
+                        call.streamPlainSegment(body, contentType)
+                    }
                     StreamDiagnostics.recordSegment(
                         httpStatus = 200,
-                        latencyMs = System.currentTimeMillis() - t0,
-                        ok = bytes.isNotEmpty() && bytes[0] == 0x47.toByte(),
-                        unwrapped = true,
+                        latencyMs = elapsedMs(),
+                        ok = true,
+                        unwrapped = inspected?.second == true,
                         contentType = contentType.toString(),
                     )
-                    true
                 }
-            } catch (exc: TimeoutCancellationException) {
-                client.invalidateFreshStreamCaches()
+            } catch (exc: CancellationException) {
+                throw exc
+            } catch (exc: Exception) {
                 StreamDiagnostics.recordSegment(
-                    httpStatus = 504,
-                    latencyMs = System.currentTimeMillis() - t0,
+                    httpStatus = (exc as? HttpStatusException)?.code
+                        ?: if (exc is InterruptedIOException) 504 else 502,
+                    latencyMs = elapsedMs(),
                     ok = false,
                     unwrapped = false,
                     contentType = "",
                 )
-                call.response.header(HttpHeaders.RetryAfter, "1")
-                call.respond(
-                    HttpStatusCode.GatewayTimeout,
-                    mapOf(
-                        "error" to "content_proxy_segment_timeout",
-                        "transient" to true,
-                    ),
-                )
-                false
+                throw exc
             }
+            true
         }
         if (outcome == null) {
             StreamDiagnostics.recordProxyBusy()
-            call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "content_proxy_busy"))
+            call.response.header(HttpHeaders.RetryAfter, "1")
+            call.respond(HttpStatusCode.ServiceUnavailable, mapOf("error" to "content_proxy_busy", "transient" to true))
         }
     }
 
@@ -398,30 +433,4 @@ class ContentRoutes(
         val cooldownKey: String? = null,
     )
 
-    private fun isRetriableContentError(exc: Exception): Boolean {
-        val status = exc as? HttpStatusException
-        if (status != null) {
-            if (status.code == 403 && DaddyLiveErrorClassifier.isXameleonUrl(status.url)) {
-                return true
-            }
-            // 404: live HLS segment rolled off the CDN window while gateway still held a
-            // cached media playlist — treat as soft-refresh, not permanent failure.
-            return status.code == 403 ||
-                status.code == 404 ||
-                status.code == 502 ||
-                status.code == 504 ||
-                status.code == 500
-        }
-        val message = exc.message.orEmpty()
-        if (message.contains("HTTP 403") && message.contains("xameleon", ignoreCase = true)) {
-            return true
-        }
-        return message.contains("HTTP 403") ||
-            message.contains("HTTP 404") ||
-            message.contains("HTTP 502") ||
-            message.contains("HTTP 504") ||
-            message.contains("HTTP 500") ||
-            message.contains("timeout", ignoreCase = true) ||
-            message.contains("timed out", ignoreCase = true)
-    }
 }

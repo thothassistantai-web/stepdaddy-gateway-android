@@ -34,8 +34,8 @@ fun readStepdaddyVersionProp(name: String, default: String): String {
         ?.trim()
         ?: default
 }
-val stepdaddyVersionName = readStepdaddyVersionProp("STEPDADDY_VERSION", "3.0.75")
-val stepdaddyVersionCode = readStepdaddyVersionProp("VERSION_CODE", "30075").toInt()
+val stepdaddyVersionName = readStepdaddyVersionProp("STEPDADDY_VERSION", "3.0.79")
+val stepdaddyVersionCode = readStepdaddyVersionProp("VERSION_CODE", "30079").toInt()
 
 val localProps = Properties()
 val localPropsFile = rootProject.file("local.properties")
@@ -52,9 +52,13 @@ val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
     FileInputStream(keystorePropertiesFile).use(keystoreProperties::load)
 }
+// The companion app ships independently of the gateway. Keep the 3.0.78
+// gateway's companion defaults so a gateway-only release doesn't invent a new URL.
+val tiviMatePatchVersion = "3.0.78"
+val tiviMatePatchVersionCode = 30078
 val tiviMateApkUrl =
     "https://github.com/thothassistantai-web/tivimate-daddy/releases/download/" +
-        "tivimate-daddy-v${stepdaddyVersionName}/TiviMate-4.6.1-StepDaddy-${stepdaddyVersionName}.apk"
+        "tivimate-daddy-v${tiviMatePatchVersion}/TiviMate-4.6.1-StepDaddy-${tiviMatePatchVersion}.apk"
 
 android {
     namespace = "com.thothassistant.stepdaddy.gateway"
@@ -79,7 +83,8 @@ android {
         buildConfigField("boolean", "DEFAULT_SUPPLEMENT_NTV_CX_ENABLED", "true")
         buildConfigField("boolean", "DEFAULT_SUPPLEMENT_ADULT_SWIM_ENABLED", "true")
         buildConfigField("boolean", "DEFAULT_SUPPLEMENT_FREE_TV_ENABLED", "true")
-        buildConfigField("boolean", "DEFAULT_SUPPLEMENT_DULO_CX_ENABLED", "true")
+        buildConfigField("boolean", "DEFAULT_SUPPLEMENT_DULO_CX_ENABLED", "false")
+        buildConfigField("boolean", "DEFAULT_SUPPLEMENT_GLOBAL_FREE_TV_ENABLED", "true")
         buildConfigField("boolean", "DEFAULT_SUPPLEMENT_TMDB_MOVIES_ENABLED", "true")
         buildConfigField("String", "DEFAULT_TMDB_API_KEY", "\"$defaultTmdbApiKey\"")
         buildConfigField("boolean", "DEFAULT_SUPPLEMENT_NTV_CX_SUPPLEMENT_ONLY", "false")
@@ -149,8 +154,8 @@ android {
             "\"thothassistantai-web/tivimate-daddy\"",
         )
         buildConfigField("String", "TIVIMATE_RELEASE_TAG_PREFIX", "\"tivimate-daddy-v\"")
-        buildConfigField("String", "DEFAULT_TIVIMATE_PATCH_VERSION", "\"$stepdaddyVersionName\"")
-        buildConfigField("int", "DEFAULT_TIVIMATE_PATCH_VERSION_CODE", "$stepdaddyVersionCode")
+        buildConfigField("String", "DEFAULT_TIVIMATE_PATCH_VERSION", "\"$tiviMatePatchVersion\"")
+        buildConfigField("int", "DEFAULT_TIVIMATE_PATCH_VERSION_CODE", "$tiviMatePatchVersionCode")
         buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
         buildConfigField("long", "BUILD_TIME", "${buildTime}L")
     }

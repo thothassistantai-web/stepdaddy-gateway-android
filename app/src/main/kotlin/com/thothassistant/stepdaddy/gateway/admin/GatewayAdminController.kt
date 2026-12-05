@@ -20,6 +20,7 @@ import com.thothassistant.stepdaddy.gateway.upstream.CategoryOverrideStore
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveClient
 import com.thothassistant.stepdaddy.gateway.upstream.DuloCxLiveConfig
 import com.thothassistant.stepdaddy.gateway.upstream.FreeTvIptvConfig
+import com.thothassistant.stepdaddy.gateway.upstream.GlobalFreeTvConfig
 import com.thothassistant.stepdaddy.gateway.upstream.GroupTitleResolver
 import com.thothassistant.stepdaddy.gateway.model.AdminImportResult
 import com.thothassistant.stepdaddy.gateway.model.AssetExportResult
@@ -115,6 +116,7 @@ class GatewayAdminController(
         patch.supplementNtvCxEnabled?.let { environment.supplementNtvCxEnabled = it }
         patch.supplementAdultSwimEnabled?.let { environment.supplementAdultSwimEnabled = it }
         patch.supplementFreeTvEnabled?.let { environment.supplementFreeTvEnabled = it }
+        patch.supplementGlobalFreeTvEnabled?.let { environment.supplementGlobalFreeTvEnabled = it }
         patch.supplementDuloCxEnabled?.let { environment.supplementDuloCxEnabled = it }
         patch.supplementDuloCxAccessToken?.let { environment.supplementDuloCxAccessToken = it }
         patch.supplementTmdbMoviesEnabled?.let { environment.supplementTmdbMoviesEnabled = it }
@@ -296,12 +298,14 @@ class GatewayAdminController(
         }
         app.epgChannelMapper.putRuntimeNameOverride(name, id)
         app.epgChannelMapper.saveRuntimeNameOverrides(context)
+        val daddyUpdated = client.applyEpgOverrides()
+        val supplementUpdated = app.supplementSource.applyNameEpgOverrides()
         epgManager.scheduleRefresh(client.channels, force = true)
         prewarmPlaylist()
         return AdminActionResult(
             ok = true,
             action = "set-epg-name-override",
-            message = "EPG name override saved",
+            message = "EPG name override saved (remapped daddy=$daddyUpdated supplement=$supplementUpdated)",
         )
     }
 
@@ -317,12 +321,15 @@ class GatewayAdminController(
         }
         app.epgChannelMapper.putRuntimeIdOverride(id, tvg)
         app.epgChannelMapper.saveRuntimeIdMap(context)
+        // Mapper alone is not enough — Channel.tvgId is baked at parse time.
+        val daddyUpdated = client.applyEpgOverrides()
+        val supplementUpdated = app.supplementSource.applyNameEpgOverrides()
         epgManager.scheduleRefresh(client.channels, force = true)
         prewarmPlaylist()
         return AdminActionResult(
             ok = true,
             action = "set-epg-id-override",
-            message = "EPG id override saved",
+            message = "EPG id override saved (remapped daddy=$daddyUpdated supplement=$supplementUpdated)",
         )
     }
 
@@ -365,10 +372,12 @@ class GatewayAdminController(
     override fun getChannel(channelId: String): AdminChannelSummary? {
         val id = channelId.trim()
         client.channels.firstOrNull { it.id == id }?.let { channel ->
-            return channelSummary(channel.id, channel.name, channel.tags, channel.tvgId, "daddylive")
+            val effectiveTvg = app.epgChannelMapper.tvgIdFor(channel.id, channel.name) ?: channel.tvgId
+            return channelSummary(channel.id, channel.name, channel.tags, effectiveTvg, "daddylive")
         }
         app.supplementSource.channels().firstOrNull { it.id == id }?.let { supplement ->
-            return channelSummary(supplement.id, supplement.name, supplement.tags, supplement.tvgId, "supplement")
+            val effectiveTvg = app.epgChannelMapper.tvgIdForName(supplement.name) ?: supplement.tvgId
+            return channelSummary(supplement.id, supplement.name, supplement.tags, effectiveTvg, "supplement")
         }
         return null
     }
@@ -549,6 +558,7 @@ class GatewayAdminController(
     private fun supplementSourceLabel(supplement: SupplementChannel): String = when {
         supplement.id.startsWith("iptv:") -> "iptv-org"
         supplement.id.startsWith(FreeTvIptvConfig.ID_PREFIX) -> "free-tv"
+        supplement.id.startsWith(GlobalFreeTvConfig.ID_PREFIX) -> "global-free-tv"
         supplement.id.startsWith(DuloCxLiveConfig.ID_PREFIX) -> "dulo.cx"
         supplement.id.startsWith("ntv:") -> "ntv.cx"
         supplement.id.startsWith("dlhd-guide:") ||
@@ -594,6 +604,7 @@ class GatewayAdminController(
         supplementNtvCxEnabled = environment.supplementNtvCxEnabled,
         supplementAdultSwimEnabled = environment.supplementAdultSwimEnabled,
         supplementFreeTvEnabled = environment.supplementFreeTvEnabled,
+        supplementGlobalFreeTvEnabled = environment.supplementGlobalFreeTvEnabled,
         supplementDuloCxEnabled = environment.supplementDuloCxEnabled,
         supplementTmdbMoviesEnabled = environment.supplementTmdbMoviesEnabled,
         gatewayEpgEnabled = environment.gatewayEpgEnabled,

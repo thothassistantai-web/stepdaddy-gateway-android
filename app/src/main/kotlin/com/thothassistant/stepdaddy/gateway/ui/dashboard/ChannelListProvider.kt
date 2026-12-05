@@ -1,17 +1,16 @@
 package com.thothassistant.stepdaddy.gateway.ui.dashboard
 
 import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import com.thothassistant.stepdaddy.gateway.ui.player.PlayerHttpHeaders
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 object ChannelListProvider {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+    private val client = LoopbackHttp.okHttp(connectTimeoutSec = 8L, readTimeoutSec = 30L)
+        .newBuilder()
         .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
