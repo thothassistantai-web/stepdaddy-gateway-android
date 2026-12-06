@@ -3,6 +3,7 @@ package com.thothassistant.stepdaddy.gateway.diagnostics
 import android.content.Context
 import android.util.Log
 import com.thothassistant.stepdaddy.gateway.BuildConfig
+import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,6 +26,31 @@ class RuntimeTuneManager(
         }
         RuntimeTuneRuntime.apply(cached.pack, cached.sourceLabel, cached.fetchedAtMs)
         return RuntimeTuneRuntime.status()
+    }
+
+    /**
+     * After APK upgrade (or first install), force the same remote fetch+apply path so
+     * packVersion is not left on a stale last-good cache until a manual debug-api call.
+     * Marks the synced versionCode only on successful refresh so failures retry next start.
+     *
+     * @return null when already synced for [appVersionCode]; otherwise the refresh result.
+     */
+    suspend fun refreshAfterAppVersionChange(
+        environment: GatewayEnvironment,
+        appVersionCode: Int = BuildConfig.VERSION_CODE,
+    ): Result<RuntimeTuneStatus>? {
+        if (!shouldForceRefreshAfterVersionChange(
+                environment.lastRuntimeTuneSyncedVersionCode,
+                appVersionCode,
+            )
+        ) {
+            return null
+        }
+        val result = refresh(reason = "post-upgrade")
+        if (result.isSuccess) {
+            environment.lastRuntimeTuneSyncedVersionCode = appVersionCode
+        }
+        return result
     }
 
     suspend fun refresh(reason: String = "manual"): Result<RuntimeTuneStatus> = withContext(Dispatchers.IO) {
@@ -64,6 +90,11 @@ class RuntimeTuneManager(
 
     companion object {
         private const val TAG = "RuntimeTuneMgr"
+
+        fun shouldForceRefreshAfterVersionChange(
+            lastSyncedVersionCode: Int,
+            currentVersionCode: Int,
+        ): Boolean = lastSyncedVersionCode != currentVersionCode
 
         /** Simple dotted numeric compare; non-numeric tails ignored. */
         fun compareVersionNames(installed: String, required: String): Int {

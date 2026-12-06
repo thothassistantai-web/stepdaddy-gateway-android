@@ -16,6 +16,7 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -28,9 +29,17 @@ class ResportzParser(
     private val client: OkHttpClient = defaultClient(),
     private val maxEmbedDepth: Int = DEFAULT_MAX_EMBED_DEPTH,
     private val mirrorLatencyTracker: MirrorLatencyTracker? = null,
+    private val turnstileTicketProvider: TurnstileTicketProvider = UnavailableTurnstileTicketProvider,
+    private val pageTicketClient: PageTicketClient = HttpPageTicketClient(client),
+    private val playlistTokenClient: PlaylistTokenClient = HttpPlaylistTokenClient(client),
+    /**
+     * Invoked immediately before [TurnstileTicketProvider.obtain] so DaddyLiveClient can
+     * release the global upstream hub slot (WebView waits must not pin `upstream_busy`).
+     */
+    private val beforeTurnstileObtain: suspend () -> Unit = {},
 ) {
-    private data class PlaylistToken(val value: String, val renewAtMs: Long)
-    private val playlistTokens = ConcurrentHashMap<String, PlaylistToken>()
+    private val playlistTokens = TokenCache<PlaylistToken>()
+    private val pageTickets = TokenCache<PageTicket>()
     private val playlistTokenLocks = ConcurrentHashMap<String, Mutex>()
     private val dlhdPathFailureCounts = ConcurrentHashMap<String, Int>()
     private val dlhdPathCooldownUntilMs = ConcurrentHashMap<String, Long>()
@@ -52,7 +61,12 @@ class ResportzParser(
         if (runCatching { URL(refererBase).host }.getOrNull() == "dlive.sx") {
             CdnPlaylistAccess.bootstrap(channelId)?.let { (url, embedReferer) ->
                 try {
-                    val direct = withTimeout(4_500L) {
+                    val bootstrapTimeout = if (CdnPlaylistAccess.tokenEndpoint(url) != null) {
+                        GatewayConfig.M3U8_FETCH_WITH_TURNSTILE_TIMEOUT_MS
+                    } else {
+                        4_500L
+                    }
+                    val direct = withTimeout(bootstrapTimeout) {
                         refreshFromMasterUrl(UpstreamManifest("", url, embedReferer))
                     }
                     check(direct.playlistText.startsWith("#EXTM3U")) { "CDN bootstrap returned non-HLS" }
@@ -617,6 +631,16 @@ class ResportzParser(
         winningEmbedByChannel.clear()
     }
 
+    /**
+     * Drop cached playlist-tokens / page-tickets so the next edge fetch re-runs
+     * dembed Turnstile → redeem → playlist-token. Used by TOKEN_403 healing.
+     */
+    fun clearAuthCaches(reason: String = "heal") {
+        playlistTokens.clear()
+        pageTickets.clear()
+        Log.i(TAG, "cleared playlist-token/page-ticket caches ($reason)")
+    }
+
     private fun isFailFast403(exc: Exception, hubUrl: String): Boolean {
         if (!ResportzHtmlParser.isFailFast403Hub(hubUrl)) return false
         val status = exc as? HttpStatusException
@@ -635,8 +659,18 @@ class ResportzParser(
 
     private suspend fun fetchM3u8TextReserved(m3u8Url: String, referer: String): Pair<String, String> {
         // Hub walk may have burned the outer mirror withTimeout; keep m3u8 fetch alive.
+        // Tokenized edge playlists need Turnstile WebView time — do not use the 3.5s budget.
+        val needsTurnstile =
+            CdnPlaylistAccess.tokenEndpoint(m3u8Url) != null ||
+                m3u8Url.toHttpUrlOrNull()?.host?.startsWith("edge.") == true
+        val fetchTimeoutMs = if (needsTurnstile) {
+            GatewayConfig.M3U8_FETCH_WITH_TURNSTILE_TIMEOUT_MS
+        } else {
+            GatewayConfig.M3U8_FETCH_TIMEOUT_MS
+        }
+        Log.d(TAG, "m3u8_reserved timeoutMs=$fetchTimeoutMs turnstile=$needsTurnstile")
         return withContext(NonCancellable) {
-            withTimeout(GatewayConfig.M3U8_FETCH_TIMEOUT_MS) {
+            withTimeout(fetchTimeoutMs) {
                 fetchM3u8Text(m3u8Url, referer)
             }
         }
@@ -675,24 +709,34 @@ class ResportzParser(
         val endpoint = CdnPlaylistAccess.tokenEndpoint(url)
         if (endpoint == null) return client.getText(request(url))
         val cacheKey = "$endpoint|${CdnPlaylistAccess.origin(referer)}"
-        suspend fun token(force: Boolean): String = playlistTokenLocks.getOrPut(cacheKey) { Mutex() }.withLock {
-            val cached = playlistTokens[cacheKey]
-            if (!force && cached != null && System.currentTimeMillis() < cached.renewAtMs) {
-                cached.value
+        val slug = endpoint.queryParameter("slug") ?: throw TurnstileHandshakeException("playlist_slug_missing")
+        suspend fun token(force: Boolean): PlaylistToken = playlistTokenLocks.getOrPut(cacheKey) { Mutex() }.withLock {
+            val cached = playlistTokens.get(cacheKey)
+            if (!force && cached?.isUsable() == true) {
+                cached
             } else {
-                val response = JSONObject(client.getText(request(endpoint.toString())))
-                val value = response.getString("token")
+                val response = try {
+                    JSONObject(client.getText(request(endpoint.toString())))
+                } catch (exc: HttpStatusException) {
+                    if (exc.code != 403) throw exc
+                    return@withLock obtainAuthorizedPlaylistToken(
+                        endpoint.host,
+                        slug,
+                        referer,
+                        cacheKey,
+                        force = true,
+                    )
+                }
+                val value = response.optString("token").ifBlank { response.optString("playlist_token") }
                 check(value.isNotBlank()) { "Playlist token was empty" }
-                val ttlSeconds = response.optLong("ttl", 120L).coerceIn(20L, 3600L)
-                playlistTokens[cacheKey] = PlaylistToken(value, System.currentTimeMillis() + ttlSeconds * 500L)
-                value
+                val ttlMs = (response.optLong("ttl", 120L) * 500L).coerceIn(10_000L, 1_800_000L)
+                PlaylistToken(value, System.currentTimeMillis() + ttlMs).also {
+                    playlistTokens.put(cacheKey, it, ttlMs)
+                }
             }
         }
-        fun authorized(value: String): String = url.toHttpUrl().newBuilder()
-            .removeAllQueryParameters("t").removeAllQueryParameters("_")
-            .addQueryParameter("t", value).addQueryParameter("_", System.currentTimeMillis().toString()).build().toString()
-        suspend fun readAuthorized(value: String): String = try {
-            client.getText(request(authorized(value)))
+        suspend fun readAuthorized(token: PlaylistToken): String = try {
+            client.getText(request(StreamResolver.applyToken(url, token)))
         } catch (exc: HttpStatusException) {
             // Keep short-lived credentials out of resolver failure logs.
             throw HttpStatusException(exc.code, url.toHttpUrl(), exc.responseMessage)
@@ -701,7 +745,98 @@ class ResportzParser(
             readAuthorized(token(false))
         } catch (exc: HttpStatusException) {
             if (exc.code != 403) throw exc
+            playlistTokens.invalidate(cacheKey)
+            pageTickets.invalidate("page|$cacheKey")
             readAuthorized(token(true))
+        }
+    }
+
+    /**
+     * dembed Turnstile → page-ticket redeem → edge playlist-token.
+     * Failures stay scoped to [cacheKey] and do not mark dlhd mirrors dead.
+     */
+    private suspend fun obtainAuthorizedPlaylistToken(
+        edgeHost: String,
+        slug: String,
+        referer: String,
+        cacheKey: String,
+        force: Boolean,
+    ): PlaylistToken {
+        val bootstrapHtml = client.getText(
+            Request.Builder().url(referer)
+                .header("User-Agent", GatewayConfig.USER_AGENT)
+                .header("Referer", referer)
+                .build(),
+        )
+        val challenge = DembedChallengeParser.parse(bootstrapHtml)
+            ?: throw TurnstileHandshakeException("dembed_challenge_missing")
+        Log.i(TAG, "turnstile_sitekey_verified=${challenge.siteKey == DembedBootstrapSitekeyExtractor.VERIFIED_DEMBED_SITE_KEY} channel=$slug")
+        val pageTicketKey = "page|$cacheKey"
+        val cachedPage = if (!force) {
+            pageTickets.get(pageTicketKey)?.takeIf { it.isUsable() }
+        } else {
+            null
+        }
+        val pageTicket: PageTicket = cachedPage ?: obtainFreshPageTicket(
+            challenge = challenge,
+            referer = referer,
+            slug = slug,
+            pageTicketKey = pageTicketKey,
+        )
+        val edgeBase = challenge.edgeBase.ifBlank { "https://$edgeHost" }
+        val exchanged = playlistTokenClient.exchange(edgeBase, slug, pageTicket, referer)
+        playlistTokens.put(cacheKey, exchanged, exchanged.expiresAtMs - System.currentTimeMillis())
+        Log.d(TAG, "playlist_token_exchanged channel=$slug ttlMs=${exchanged.expiresAtMs - System.currentTimeMillis()}")
+        return exchanged
+    }
+
+    /**
+     * dembed Turnstile obtain + redeem. Releases the hub upstream slot via
+     * [beforeTurnstileObtain] first, then takes the dedicated Turnstile limiter.
+     */
+    private suspend fun obtainFreshPageTicket(
+        challenge: DembedChallenge,
+        referer: String,
+        slug: String,
+        pageTicketKey: String,
+    ): PageTicket {
+        // Release hub/CDN semaphore before WebView — token obtain is owned by the
+        // Turnstile agent path; healer owns not blocking TiviMate on that wait.
+        beforeTurnstileObtain()
+        val turnstileLim =
+            com.thothassistant.stepdaddy.gateway.diagnostics.RuntimeTuneRuntime.turnstileLimiter
+        val gotTurnstileSlot = turnstileLim.tryAcquire(
+            limit = { GatewayConfig.TURNSTILE_MAX_CONCURRENT },
+            waitMs = GatewayConfig.TURNSTILE_ACQUIRE_WAIT_MS,
+        )
+        if (!gotTurnstileSlot) {
+            throw TurnstileHandshakeException("turnstile_busy")
+        }
+        try {
+            val cfToken = turnstileTicketProvider.obtain(challenge.siteKey, referer)
+            Log.d(
+                TAG,
+                "turnstile_ticket_obtained channel=$slug " +
+                    "uaSet=${!cfToken.userAgent.isNullOrBlank()} cookies=${cfToken.cookies.size}",
+            )
+            val ticket = try {
+                // OkHttp callTimeout is 35s; don't hold the Turnstile slot that long on a hung redeem.
+                withTimeout(GatewayConfig.PAGE_TICKET_REDEEM_TIMEOUT_MS) {
+                    pageTicketClient.redeem(referer, challenge, cfToken)
+                }
+            } catch (exc: Exception) {
+                Log.w(TAG, "dembed_page_ticket_redeem_failed channel=$slug err=${exc.message}")
+                throw exc
+            }
+            pageTickets.put(pageTicketKey, ticket, ticket.expiresAtMs - System.currentTimeMillis())
+            Log.d(
+                TAG,
+                "dembed_page_ticket_redeemed channel=$slug " +
+                    "ttlMs=${ticket.expiresAtMs - System.currentTimeMillis()}",
+            )
+            return ticket
+        } finally {
+            turnstileLim.release()
         }
     }
 

@@ -189,6 +189,7 @@ class HealthRoutes(
                 outageMode = healing.outageMode,
                 cacheServeMode = healing.cacheServeMode,
                 breakerOpen = healing.breakerOpen,
+                breakerState = healing.breakerState,
                 breakerRemainingMs = healing.breakerRemainingMs,
                 outageOpenCount = healing.outageOpenCount,
                 lastUpstreamSuccessMs = healing.lastUpstreamSuccessMs,
@@ -200,6 +201,10 @@ class HealthRoutes(
                     lastProbeMs = healing.canary.lastProbeMs,
                 ),
                 recentActions = healing.recentActions.takeLast(5),
+                errorClasses = healing.errorClasses,
+                lastMaintenanceMs = healing.lastMaintenanceMs,
+                upstreamInFlight = healing.upstreamInFlight,
+                turnstileInFlight = healing.turnstileInFlight,
             ),
             audio = buildAudioPlaybackPrefs(),
         )

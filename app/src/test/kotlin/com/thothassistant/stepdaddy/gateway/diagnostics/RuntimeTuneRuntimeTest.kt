@@ -26,4 +26,11 @@ class RuntimeTuneRuntimeTest {
         assertTrue(RuntimeTuneManager.compareVersionNames("3.0.66", "3.0.65") > 0)
         assertTrue(RuntimeTuneManager.compareVersionNames("3.0.60", "3.0.66") < 0)
     }
+
+    @Test
+    fun shouldForceRefreshAfterVersionChange_onUpgradeAndFirstStart() {
+        assertTrue(RuntimeTuneManager.shouldForceRefreshAfterVersionChange(-1, 30082))
+        assertTrue(RuntimeTuneManager.shouldForceRefreshAfterVersionChange(30081, 30082))
+        assertTrue(!RuntimeTuneManager.shouldForceRefreshAfterVersionChange(30082, 30082))
+    }
 }

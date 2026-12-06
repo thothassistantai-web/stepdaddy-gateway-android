@@ -69,6 +69,7 @@ data class DebugDiagnosticsResponse(
     val streams: DiagnosticsSnapshot = DiagnosticsSnapshot(),
     val proxyInFlight: Int = 0,
     val upstreamInFlight: Int = 0,
+    val turnstileInFlight: Int = 0,
 )
 
 @Serializable

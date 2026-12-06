@@ -36,7 +36,29 @@ class StreamHealthWatchdog(
     }
 
     private suspend fun runProbeCycle() {
+        // Dynamic maintenance: domain-relay + runtime-tune + breaker half-open arming.
+        runCatching { client.runMaintenanceTick() }
+            .onFailure { Log.w(TAG, "maintenance tick failed: ${it.message}") }
+
         val mirrorsOk = client.probeMirrors()
+
+        // Never start canary/full resolves while hub slots or Turnstile WebView are busy —
+        // that was the S21 path to 40s poll_timeout holding the semaphore → upstream_busy.
+        if (client.shouldDeferCanaryProbes()) {
+            client.recordHealingAction(
+                "probe_deferred up=${client.upstreamInFlight()} turnstile=${client.turnstileInFlight()}",
+            )
+            Log.i(
+                TAG,
+                "Deferring canary/stream probes (up=${client.upstreamInFlight()} " +
+                    "turnstile=${client.turnstileInFlight()})",
+            )
+            if (!mirrorsOk) {
+                client.recordHealingAction("probe_mirror_only_fail_deferred")
+            }
+            return
+        }
+
         client.runCanaryProbes(environment.loopbackBase())
         var streamFailures = 0
         val probeTimeout = if (client.isGlobalOutageActive()) {
@@ -45,6 +67,10 @@ class StreamHealthWatchdog(
             GatewayConfig.WATCHDOG_PROBE_TIMEOUT_MS
         }
         for (channelId in GatewayConfig.WATCHDOG_PROBE_CHANNEL_IDS) {
+            if (client.shouldDeferCanaryProbes()) {
+                client.recordHealingAction("probe_stop_mid_cycle_busy")
+                break
+            }
             try {
                 withTimeout(probeTimeout) {
                     client.resolveStream(

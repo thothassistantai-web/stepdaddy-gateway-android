@@ -34,8 +34,8 @@ fun readStepdaddyVersionProp(name: String, default: String): String {
         ?.trim()
         ?: default
 }
-val stepdaddyVersionName = readStepdaddyVersionProp("STEPDADDY_VERSION", "3.0.81")
-val stepdaddyVersionCode = readStepdaddyVersionProp("VERSION_CODE", "30081").toInt()
+val stepdaddyVersionName = readStepdaddyVersionProp("STEPDADDY_VERSION", "3.0.82")
+val stepdaddyVersionCode = readStepdaddyVersionProp("VERSION_CODE", "30082").toInt()
 
 val localProps = Properties()
 val localPropsFile = rootProject.file("local.properties")
@@ -231,3 +231,4 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
 }
+

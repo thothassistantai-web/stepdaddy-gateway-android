@@ -4,8 +4,9 @@ import com.thothassistant.stepdaddy.gateway.diagnostics.RuntimeTuneRuntime
 import com.thothassistant.stepdaddy.gateway.relay.DomainRelayRuntime
 
 object GatewayConfig {
+    // Match Android System WebView for Turnstile redeem (CF token is UA-bound).
     const val USER_AGENT =
-        "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:137.0) Gecko/20100101 Firefox/137.0"
+        "Mozilla/5.0 (Linux; Android 15; SM-G998U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36"
     const val TIVIMATE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; wv) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -92,8 +93,12 @@ object GatewayConfig {
     /** Soft stale-good window while mirrors are healthy (live segments expire quickly). */
     const val UPSTREAM_STALE_TTL_MS = 45_000L
     const val STALE_STREAM_TTL_MS = 45_000L
-    /** Total budget for one stream resolve (all mirrors). */
-    const val DEFAULT_STREAM_FETCH_TIMEOUT_MS = 28_000L
+    /**
+     * Total budget for one stream resolve (all mirrors).
+     * Cold edge.CDN paths need dembed Turnstile WebView (~45s) + redeem + playlist-token
+     * inside the reserved m3u8 fetch; 28s returned 504 while handshake was still running.
+     */
+    const val DEFAULT_STREAM_FETCH_TIMEOUT_MS = 90_000L
     val STREAM_FETCH_TIMEOUT_MS: Long
         get() = RuntimeTuneRuntime.effective().streamFetchTimeoutMs
     /**
@@ -113,6 +118,11 @@ object GatewayConfig {
     const val HUB_PAGE_TIMEOUT_MS = 6_000L
     /** Reserved budget to fetch the real m3u8 after `_econfig` / atob extraction. */
     const val M3U8_FETCH_TIMEOUT_MS = 3_500L
+    /**
+     * When the CDN URL requires `/api/playlist-token` + Turnstile, the reserved m3u8 fetch
+     * must cover WebView solve (≤45s) + redeem + token exchange + playlist GET.
+     */
+    const val M3U8_FETCH_WITH_TURNSTILE_TIMEOUT_MS = 70_000L
     /** Skip deprioritized hubs (nontongo / rippleplays / …) when remaining budget is low. */
     const val DEPRIORITIZED_HUB_MIN_REMAINING_MS = 3_000L
     /** Multi-hour TTL for channelId → winning embed/tiestep URL cache. */
@@ -166,10 +176,20 @@ object GatewayConfig {
      * (`proxyInFlight` stuck at cap → 503 storms → frozen TiviMate frame).
      */
     const val CONTENT_PROXY_SEGMENT_TIMEOUT_MS = 10_000L
-    /** Max wait for a fetch slot when TiviMate requests several channels at once. */
-    const val DEFAULT_UPSTREAM_FETCH_WAIT_MS = 18_000L
+    /**
+     * Max wait for a hub/CDN fetch slot. Keep short — when Turnstile WebViews previously
+     * ran inside the same slot, waiters hit 18s `upstream_busy` storms. Prefer soft-serve.
+     */
+    const val DEFAULT_UPSTREAM_FETCH_WAIT_MS = 4_000L
     val UPSTREAM_FETCH_WAIT_MS: Long
         get() = RuntimeTuneRuntime.effective().upstreamFetchWaitMs
+    /** At most one dembed Turnstile WebView at a time (token obtain is exclusive). */
+    const val TURNSTILE_MAX_CONCURRENT = 1
+    /** Wall clock for dembed page-ticket redeem after WebView token (keeps limiter free). */
+    const val PAGE_TICKET_REDEEM_TIMEOUT_MS = 12_000L
+    /** Fail-fast when another channel already owns the WebView (soft-serve instead). */
+    /** Wait for in-flight WebView+redeem instead of instant turnstile_busy storms. */
+    const val TURNSTILE_ACQUIRE_WAIT_MS = 12_000L
     const val DEAD_MIRROR_TTL_MS = 300_000L
     const val MIRROR_FAILURE_BACKOFF_BASE_MS = 10_000L
     const val MIRROR_FAILURE_BACKOFF_MAX_MS = 180_000L

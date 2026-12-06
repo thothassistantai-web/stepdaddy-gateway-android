@@ -20,6 +20,20 @@ class DynamicSlotLimiter {
         waitMs: Long,
         block: suspend () -> T,
     ): T? {
+        if (!tryAcquire(limit, waitMs)) return null
+        try {
+            return block()
+        } finally {
+            // Always release even when block() is cancelled via withTimeout.
+            release()
+        }
+    }
+
+    /**
+     * Acquire one slot without running a block — callers must [release] (or release early
+     * before a long Turnstile WebView wait so other resolves are not wedged).
+     */
+    suspend fun tryAcquire(limit: () -> Int, waitMs: Long): Boolean {
         val deadlineNs = System.nanoTime() + waitMs.coerceAtLeast(0L) * 1_000_000L
         while (true) {
             val lim = limit().coerceIn(1, 32)
@@ -27,16 +41,15 @@ class DynamicSlotLimiter {
                 val cur = active.get()
                 if (cur >= lim) break
                 if (active.compareAndSet(cur, cur + 1)) {
-                    try {
-                        return block()
-                    } finally {
-                        // Always release even when block() is cancelled via withTimeout.
-                        active.decrementAndGet()
-                    }
+                    return true
                 }
             }
-            if (System.nanoTime() >= deadlineNs) return null
+            if (System.nanoTime() >= deadlineNs) return false
             delay(25)
         }
+    }
+
+    fun release() {
+        active.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
     }
 }

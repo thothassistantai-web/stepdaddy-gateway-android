@@ -51,6 +51,7 @@ class DebugRoutes(
             streams = StreamDiagnostics.snapshot(),
             proxyInFlight = RuntimeTuneRuntime.contentProxyLimiter.inFlight,
             upstreamInFlight = RuntimeTuneRuntime.upstreamFetchLimiter.inFlight,
+            turnstileInFlight = RuntimeTuneRuntime.turnstileLimiter.inFlight,
         )
         call.respondText(json.encodeToString(payload), ContentType.Application.Json)
     }

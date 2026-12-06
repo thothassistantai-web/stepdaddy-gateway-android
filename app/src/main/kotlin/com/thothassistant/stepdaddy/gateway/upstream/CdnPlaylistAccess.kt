@@ -20,4 +20,7 @@ object CdnPlaylistAccess {
         return parsed.newBuilder().encodedPath("/api/playlist-token").query(null).addQueryParameter("slug", slug).build()
     }
     fun origin(referer: String): String? = referer.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" }
+
+    /** Sitekey / TSITE extraction from dembed bootstrap HTML. */
+    fun siteKeyFromBootstrap(html: String): String? = DembedBootstrapSitekeyExtractor.extract(html)
 }

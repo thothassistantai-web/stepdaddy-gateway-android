@@ -192,6 +192,8 @@ class GatewayServer(
                     post("/config/reset") { debugRoutes.resetConfig(call) }
                     post("/counters/reset") { debugRoutes.resetCounters(call) }
                     post("/cache/purge") { debugRoutes.purgeCaches(call) }
+                    // Android toybox/curl often stalls on empty POST bodies; GET is fine for debug.
+                    get("/cache/purge") { debugRoutes.purgeCaches(call) }
                     get("/probe") { debugRoutes.probe(call) }
                 }
                 get("/tivimate-setup") {

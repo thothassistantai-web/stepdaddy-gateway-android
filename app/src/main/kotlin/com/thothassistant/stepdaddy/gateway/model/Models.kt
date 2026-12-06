@@ -54,11 +54,18 @@ data class HealingStatus(
     val outageMode: Boolean = false,
     val cacheServeMode: Boolean = false,
     val breakerOpen: Boolean = false,
+    /** closed | open | half_open */
+    val breakerState: String = "closed",
     val breakerRemainingMs: Long = 0L,
     val outageOpenCount: Int = 0,
     val lastUpstreamSuccessMs: Long? = null,
     val canary: CanaryStatus? = null,
     val recentActions: List<String> = emptyList(),
+    /** Counts of BUSY / TOKEN_403 / MIRROR_DEAD / TIMEOUT / … since process start. */
+    val errorClasses: Map<String, Long> = emptyMap(),
+    val lastMaintenanceMs: Long? = null,
+    val upstreamInFlight: Int = 0,
+    val turnstileInFlight: Int = 0,
 )
 
 @Serializable

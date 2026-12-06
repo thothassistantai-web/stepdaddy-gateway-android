@@ -25,5 +25,6 @@ class UpstreamMigrationTest {
         assertEquals("https://dembed.st", CdnPlaylistAccess.origin("https://dembed.st/premiumtv/daddy.php?id=797"))
         assertNull(CdnPlaylistAccess.tokenEndpoint("https://unrelated.example/index.m3u8"))
         assertNull(CdnPlaylistAccess.tokenEndpoint("http://edge.example/premium797/index.m3u8"))
+        assertEquals("site-a", CdnPlaylistAccess.siteKeyFromBootstrap("<div data-sitekey='site-a'>"))
     }
 }

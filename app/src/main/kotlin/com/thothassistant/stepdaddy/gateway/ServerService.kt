@@ -77,6 +77,16 @@ class ServerService : LifecycleService() {
             app.awaitComponents()
             epgManager = app.epgManager
         }
+        // Post-upgrade: force remote runtime-tune so packVersion updates without debug-api.
+        // Non-blocking — must not delay FGS / HTTP bind on boot.
+        lifecycleScope.launch(Dispatchers.IO) {
+            val app = application as GatewayApp
+            runCatching {
+                app.runtimeTuneManager.refreshAfterAppVersionChange(environment)
+            }.onFailure { err ->
+                Log.w(TAG, "post-upgrade runtime-tune refresh failed: ${err.message}")
+            }
+        }
         // Start HTTP without waiting for onStartCommand binder hop (boot path).
         startGateway()
     }

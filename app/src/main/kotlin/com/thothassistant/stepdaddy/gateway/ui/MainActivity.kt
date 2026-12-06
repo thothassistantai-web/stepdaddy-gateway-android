@@ -580,8 +580,13 @@ class MainActivity : AppCompatActivity() {
     private fun updateEpgStatus() {
         lifecycleScope.launch {
             val app = application as GatewayApp
-            runCatching { app.awaitComponents() }
-            val epgManager = app.epgManager
+            val epgManager = runCatching {
+                app.awaitComponents()
+                app.epgManager
+            }.getOrNull() ?: return@launch
+            if (!isDestroyed && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                return@launch
+            }
             views.textEpgStatus.text = when {
                 !epgManager.gatewayEpgEnabled() -> getString(R.string.status_epg_external)
                 epgManager.isBuilding() -> getString(R.string.status_epg_building)

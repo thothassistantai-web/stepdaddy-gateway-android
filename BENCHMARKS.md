@@ -386,3 +386,38 @@ Raw machine output: `/tmp/stepdaddy_bench_results.txt`, `/tmp/stepdaddy_bench_ra
 - `GatewayConfig` parallel race count `2`; mirrorAttempt 16s; hedged race 12s
 - `ContentRoutes` / `HlsImageSegmentUnwrapper` WebP/PNG → MPEG-TS for Media3/ExoPlayer
 - `StremioRoutes` catalogs + ExoPlayer hints
+
+## Dynamic stream heal loop — S21 (2026-12-05)
+
+| Field | Value |
+|-------|-------|
+| Device | SM-G998U (`10.30.187.40`) |
+| Gateway | `3.0.81-debug` (in-tree Turnstile work ongoing; heal loop landed in source) |
+| Symptom | TiviMate DDL **503** again |
+
+### Live classify (tonight)
+
+| Channel | HTTP | Class | Evidence |
+|---------|------|-------|----------|
+| 51 | 504 | `TIMEOUT` | HLS error `# StepDaddy: upstream timeout` @ ~57s |
+| 857 | 503 | `BUSY` | `upstream_busy` @ ~18s (`UPSTREAM_FETCH_WAIT_MS`) |
+| 21 / 18 | 503/504 | `BUSY`/`TIMEOUT` | Concurrent cold resolves + boot prewarm; `upstreamInFlight=3` |
+| — | — | not `TOKEN_403` | No playlist-token/Turnstile 403 in this window |
+| — | — | not `MIRROR_DEAD` | `deadMirrors=0`, domain-relay active (`dlhd.st`, 3 mirrors) |
+
+**Root cause (refined):** Turnstile WebView `poll_timeout` (handshake fires, token never leaves WebView) **plus** canaries/hub resolves holding the **global upstream semaphore** for the full 40–70s wait → everyone else gets `upstream_busy` 503.
+
+### Architecture (extend, don’t greenfield)
+
+1. `DaddyLiveErrorClassifier` — `BUSY` vs `TURNSTILE_TIMEOUT` vs `TOKEN_403` (+ heal actions / HTTP map)
+2. `StreamHealingPolicy` — per-class hooks (soft-stale, Turnstile auth clear, mirror rotate, …)
+3. **Semaphore split (healer-owned):** hub/CDN uses `upstreamFetchLimiter`; before WebView obtain, hub slot is **released**; Turnstile uses separate `turnstileLimiter` (max 1)
+4. Soft-serve / fail-fast when hub or Turnstile already busy (`DEFAULT_UPSTREAM_FETCH_WAIT_MS` 18s→4s)
+5. `StreamHealthWatchdog` — defers canaries while `upstreamInFlight|turnstileInFlight > 0`; maintenance tick half-opens breaker
+6. `GET /health` → `errorClasses`, `breakerState`, `upstreamInFlight`, `turnstileInFlight`
+7. WebView token obtain remains owned by Turnstile agent — healer does not touch `TurnstileWebViewTicketProvider` logic
+
+### Still missing for green cold edge
+
+- Live Turnstile WebView ticket capture (token leaving WebView) — other agent
+- Runtime-tune pack refresh on upgrade parked for **3.0.82**

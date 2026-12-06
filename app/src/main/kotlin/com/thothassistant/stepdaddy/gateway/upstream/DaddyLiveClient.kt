@@ -51,8 +51,17 @@ class DaddyLiveClient(
     private val staleGoodCacheStore = StaleGoodCacheStore(context)
     private val channelNameOverrides = ChannelNameOverrides(context)
     private val mirrorLatencyTracker = MirrorLatencyTracker()
+    /** Per in-flight hub acquire: set true when Turnstile path released the slot early. */
+    private val hubSlotReleaseFlags = ArrayDeque<java.util.concurrent.atomic.AtomicBoolean>()
+    private val hubSlotReleaseLock = Any()
+
     private val resportzParser: ResportzParser =
-        resportzParser ?: ResportzParser(mirrorLatencyTracker = mirrorLatencyTracker)
+        resportzParser ?: ResportzParser(
+            mirrorLatencyTracker = mirrorLatencyTracker,
+            // Never render dembed as a top-level WebView ("only works when embedded" overlay).
+            turnstileTicketProvider = UnavailableTurnstileTicketProvider,
+            beforeTurnstileObtain = { releaseUpstreamSlotForTurnstile() },
+        )
     private val json = Json { ignoreUnknownKeys = true }
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loadMutex = Mutex()
@@ -100,6 +109,12 @@ class DaddyLiveClient(
     private var streamCacheHits: Long = 0L
     @Volatile
     private var streamCacheMisses: Long = 0L
+    @Volatile
+    private var lastMaintenanceMs: Long = 0L
+    /** Half-open: allow one recovery probe while outage backoff is still armed. */
+    @Volatile
+    private var breakerHalfOpen: Boolean = false
+    private val errorClassCounts = ConcurrentHashMap<String, Long>()
 
     @Volatile
     var channels: List<Channel> = emptyList()
@@ -443,15 +458,50 @@ class DaddyLiveClient(
         if (isGlobalOutageActive()) {
             serveStaleUpstreamFromCaches(channelId, now)?.let { return it }
         }
-        val result = upstreamFetchSem.withSlot(
+        // Soft-serve / fail-fast when hub slots or Turnstile WebView are already busy —
+        // do not queue 18s behind a 40–70s poll_timeout.
+        val hubLimit = GatewayConfig.UPSTREAM_FETCH_MAX_CONCURRENT
+        val turnstileBusy = RuntimeTuneRuntime.turnstileLimiter.inFlight > 0
+        if (upstreamFetchSem.inFlight >= hubLimit || turnstileBusy) {
+            serveStaleUpstreamFromCaches(channelId, now)?.let {
+                recordHealingAction(
+                    if (turnstileBusy) "soft_serve_turnstile_pending $channelId"
+                    else "soft_serve_upstream_busy $channelId",
+                )
+                return it
+            }
+        }
+        val acquired = upstreamFetchSem.tryAcquire(
             limit = { GatewayConfig.UPSTREAM_FETCH_MAX_CONCURRENT },
             waitMs = GatewayConfig.UPSTREAM_FETCH_WAIT_MS,
-        ) {
-            fetchManifestWithMirrorsInner(channelId, now)
+        )
+        if (!acquired) {
+            serveStaleUpstreamFromCaches(channelId, now)?.let {
+                recordHealingAction("soft_serve_upstream_busy $channelId")
+                return it
+            }
+            throw IllegalStateException("upstream_busy")
         }
-        if (result != null) return result
-        serveStaleUpstreamFromCaches(channelId, now)?.let { return it }
-        throw IllegalStateException("upstream_busy")
+        val releasedEarly = java.util.concurrent.atomic.AtomicBoolean(false)
+        synchronized(hubSlotReleaseLock) { hubSlotReleaseFlags.addLast(releasedEarly) }
+        return try {
+            fetchManifestWithMirrorsInner(channelId, now)
+        } finally {
+            synchronized(hubSlotReleaseLock) { hubSlotReleaseFlags.remove(releasedEarly) }
+            if (!releasedEarly.get()) {
+                upstreamFetchSem.release()
+            }
+        }
+    }
+
+    /** Called from ResportzParser immediately before WebView Turnstile obtain. */
+    private fun releaseUpstreamSlotForTurnstile() {
+        val flag = synchronized(hubSlotReleaseLock) { hubSlotReleaseFlags.lastOrNull() } ?: return
+        if (flag.compareAndSet(false, true)) {
+            upstreamFetchSem.release()
+            recordHealingAction("upstream_slot_released_for_turnstile")
+            Log.i(TAG, "Released upstream hub slot before Turnstile WebView")
+        }
     }
 
     private suspend fun fetchManifestWithMirrorsInner(
@@ -830,6 +880,11 @@ class DaddyLiveClient(
 
     fun noteStreamSuccess(channelId: String) {
         lastServedFromStaleCache = false
+        if (breakerHalfOpen || isGlobalOutageActive()) {
+            clearGlobalOutageIfOpen()
+            breakerHalfOpen = false
+            recordHealingAction("breaker_closed channel=$channelId")
+        }
         synchronized(healingLock) {
             streamFailures.remove(channelId)
             invalidateCooldownUntilMs.remove(channelId)
@@ -837,11 +892,29 @@ class DaddyLiveClient(
     }
 
     fun noteStreamFailure(channelId: String, exc: Exception) {
-        if (DaddyLiveErrorClassifier.isTransientError(exc)) {
+        val decision = StreamHealingPolicy.decide(exc)
+        errorClassCounts.merge(decision.errorClass.name, 1L) { a, b -> a + b }
+        recordHealingAction("classify ${decision.errorClass} channel=$channelId")
+
+        // Busy / timeout / outage: count metrics + soft heal hooks, but never purge as if the
+        // channel itself is broken (that stampedes cold Turnstile resolves).
+        if (DaddyLiveErrorClassifier.isTransientError(exc) ||
+            decision.errorClass == DaddyLiveErrorClass.OUTAGE ||
+            decision.errorClass == DaddyLiveErrorClass.MIRROR_DEAD
+        ) {
+            refreshScope.launch {
+                StreamHealingPolicy.apply(channelId, decision, healingHooks())
+            }
+            if (!DaddyLiveErrorClassifier.isChannelSpecificStreamFailure(exc)) {
+                Log.d(TAG, "Skipping cache invalidate for ${decision.errorClass} channel=$channelId: ${exc.message}")
+            }
             return
         }
         if (!DaddyLiveErrorClassifier.isChannelSpecificStreamFailure(exc)) {
             Log.d(TAG, "Skipping cache invalidate for global/mirror failure channel=$channelId: ${exc.message}")
+            refreshScope.launch {
+                StreamHealingPolicy.apply(channelId, decision, healingHooks())
+            }
             return
         }
         val now = System.currentTimeMillis()
@@ -857,15 +930,67 @@ class DaddyLiveClient(
             streamFailures[channelId] = next
             next
         }
-        Log.d(TAG, "Stream failure channel=$channelId count=$count: ${exc.message}")
-        if (count >= GatewayConfig.STREAM_FAILURE_INVALIDATE_THRESHOLD) {
-            refreshScope.launch {
+        Log.d(TAG, "Stream failure channel=$channelId class=${decision.errorClass} count=$count: ${exc.message}")
+        refreshScope.launch {
+            StreamHealingPolicy.apply(channelId, decision, healingHooks())
+            if (count >= GatewayConfig.STREAM_FAILURE_INVALIDATE_THRESHOLD) {
                 invalidateChannelCaches(channelId, exc)
                 recordHealingAction("invalidate_channel $channelId failures=$count")
+                synchronized(healingLock) {
+                    invalidateCooldownUntilMs[channelId] = now + GatewayConfig.INVALIDATE_COOLDOWN_MS
+                }
             }
-            synchronized(healingLock) {
-                invalidateCooldownUntilMs[channelId] = now + GatewayConfig.INVALIDATE_COOLDOWN_MS
+        }
+    }
+
+    private fun healingHooks(): StreamHealingPolicy.Hooks = object : StreamHealingPolicy.Hooks {
+        override fun noteBackoff(channelId: String, klass: DaddyLiveErrorClass) {
+            // Semaphore wait + Retry-After headers already back off TiviMate; just log.
+            Log.d(TAG, "backoff class=$klass channel=$channelId")
+        }
+
+        override suspend fun preferStale(channelId: String): Boolean {
+            // Soft-serve happens inside resolve paths; flag helps /health + watchdog.
+            val hasMemory = upstreamCache.containsKey(channelId)
+            val hasDisk = staleGoodCacheStore.loadUpstream(
+                channelId,
+                GatewayConfig.STALE_DISK_TTL_MS,
+            ) != null
+            if (hasMemory || hasDisk) {
+                lastServedFromStaleCache = true
             }
+            return true
+        }
+
+        override suspend fun refreshTurnstile(channelId: String): Boolean {
+            resportzParser.clearAuthCaches("token403:$channelId")
+            recordHealingAction("refresh_turnstile channel=$channelId")
+            return true
+        }
+
+        override suspend fun rotateMirror(channelId: String, klass: DaddyLiveErrorClass): Boolean {
+            // Mirror cooldown already applied in fetch paths; nudge relay refresh on hard death.
+            if (klass == DaddyLiveErrorClass.MIRROR_DEAD) {
+                requestDomainRelayRefreshOnOutage()
+            }
+            return true
+        }
+
+        override suspend fun invalidateChannel(channelId: String): Boolean {
+            invalidateChannelCaches(channelId)
+            return true
+        }
+
+        override suspend fun refreshDomainRelay(): Boolean {
+            requestDomainRelayRefreshOnOutage()
+            return true
+        }
+
+        override suspend fun escalateOutage(klass: DaddyLiveErrorClass): Boolean {
+            if (!isGlobalOutageActive()) {
+                openGlobalOutage("classified_$klass")
+            }
+            return true
         }
     }
 
@@ -897,11 +1022,56 @@ class DaddyLiveClient(
             outageMode = isGlobalOutageActive(),
             cacheServeMode = lastServedFromStaleCache,
             breakerOpen = isGlobalOutageActive(),
+            breakerState = breakerState(),
             breakerRemainingMs = outageRemainingMs(),
             outageOpenCount = consecutiveOutageOpens,
             lastUpstreamSuccessMs = lastUpstreamSuccessMs.takeIf { it > 0L },
             canary = lastCanarySnapshot,
+            errorClasses = errorClassCounts.toMap(),
+            lastMaintenanceMs = lastMaintenanceMs.takeIf { it > 0L },
+            upstreamInFlight = upstreamFetchSem.inFlight,
+            turnstileInFlight = RuntimeTuneRuntime.turnstileLimiter.inFlight,
         )
+    }
+
+    fun upstreamInFlight(): Int = upstreamFetchSem.inFlight
+
+    fun turnstileInFlight(): Int = RuntimeTuneRuntime.turnstileLimiter.inFlight
+
+    fun shouldDeferCanaryProbes(): Boolean =
+        upstreamFetchSem.inFlight > 0 || RuntimeTuneRuntime.turnstileLimiter.inFlight > 0
+
+    fun breakerState(): String = when {
+        !isGlobalOutageActive() && !breakerHalfOpen -> "closed"
+        breakerHalfOpen -> "half_open"
+        else -> "open"
+    }
+
+    /**
+     * Periodic maintenance: domain-relay refresh + runtime-tune pull + auth-cache hygiene.
+     * Invoked by [com.thothassistant.stepdaddy.gateway.StreamHealthWatchdog].
+     */
+    suspend fun runMaintenanceTick(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && lastMaintenanceMs > 0L &&
+            now - lastMaintenanceMs < GatewayConfig.WATCHDOG_INTERVAL_MS
+        ) {
+            return
+        }
+        lastMaintenanceMs = now
+        val app = appContext as? com.thothassistant.stepdaddy.gateway.GatewayApp
+        if (app != null) {
+            runCatching { app.domainRelayManager.refreshOnOutage() }
+                .onSuccess { recordHealingAction("maintenance_domain_relay") }
+            runCatching { app.runtimeTuneManager.refresh(reason = "watchdog") }
+                .onSuccess { recordHealingAction("maintenance_runtime_tune") }
+        }
+        // Enter half-open near end of outage backoff so canaries can recover the breaker.
+        if (isGlobalOutageActive() && outageRemainingMs() <= GatewayConfig.OUTAGE_BREAKER_BASE_MS) {
+            breakerHalfOpen = true
+            recordHealingAction("breaker_half_open remainingMs=${outageRemainingMs()}")
+        }
+        recordHealingAction("maintenance_tick")
     }
 
     suspend fun runCanaryProbes(apiUrl: String): CanarySnapshot {
@@ -1005,6 +1175,9 @@ class DaddyLiveClient(
             streamCache.clear()
             upstreamCache.clear()
         }
+        // Cold probes must also drop Turnstile page-ticket / playlist-token jars.
+        resportzParser.clearAuthCaches(reason)
+        resportzParser.clearAllWinningEmbeds()
         recordHealingAction("purge_playlist_caches $reason")
     }
 
@@ -1087,6 +1260,7 @@ class DaddyLiveClient(
 
     private fun openGlobalOutage(reason: String) {
         consecutiveOutageOpens++
+        breakerHalfOpen = false
         val backoff = min(
             GatewayConfig.OUTAGE_BREAKER_BASE_MS * (1L shl min(consecutiveOutageOpens - 1, 4)),
             GatewayConfig.OUTAGE_BREAKER_MAX_MS,
@@ -1104,9 +1278,10 @@ class DaddyLiveClient(
     }
 
     private fun clearGlobalOutageIfOpen() {
-        if (outageModeUntilMs == 0L) return
+        if (outageModeUntilMs == 0L && !breakerHalfOpen) return
         outageModeUntilMs = 0L
         consecutiveOutageOpens = 0
+        breakerHalfOpen = false
         recordHealingAction("upstream_outage_closed")
     }
 

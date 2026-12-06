@@ -52,10 +52,17 @@ data class HealingSnapshot(
     val outageMode: Boolean,
     val cacheServeMode: Boolean,
     val breakerOpen: Boolean,
+    /** closed | open | half_open — recovers via canary success. */
+    val breakerState: String,
     val breakerRemainingMs: Long,
     val outageOpenCount: Int,
     val lastUpstreamSuccessMs: Long?,
     val canary: CanarySnapshot,
+    /** Per [DaddyLiveErrorClass] counters since process start (TiviMate-adjacent ops). */
+    val errorClasses: Map<String, Long> = emptyMap(),
+    val lastMaintenanceMs: Long? = null,
+    val upstreamInFlight: Int = 0,
+    val turnstileInFlight: Int = 0,
 )
 
 data class CanarySnapshot(

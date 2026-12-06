@@ -560,6 +560,16 @@ class GatewayEnvironment(context: Context) {
             prefs.edit().putInt(KEY_DISMISSED_UPDATE_VERSION_CODE, value).apply()
         }
 
+    /**
+     * Last APK [BuildConfig.VERSION_CODE] for which remote runtime-tune was successfully
+     * fetched+applied after upgrade/first start. Mismatch forces a post-upgrade refresh.
+     */
+    var lastRuntimeTuneSyncedVersionCode: Int
+        get() = prefs.getInt(KEY_LAST_RUNTIME_TUNE_SYNCED_VERSION_CODE, -1)
+        set(value) {
+            prefs.edit().putInt(KEY_LAST_RUNTIME_TUNE_SYNCED_VERSION_CODE, value).apply()
+        }
+
     /** Cached path to a downloaded self-update APK awaiting install. */
     var pendingUpdateApkPath: String
         get() = prefs.getString(KEY_PENDING_UPDATE_APK_PATH, "").orEmpty()
@@ -770,6 +780,8 @@ class GatewayEnvironment(context: Context) {
         private const val KEY_UPDATE_MANIFEST_URL = "update_manifest_url"
         private const val KEY_UPDATE_DRIVE_FOLDER_URL = "update_drive_folder_url"
         private const val KEY_DISMISSED_UPDATE_VERSION_CODE = "dismissed_update_version_code"
+        private const val KEY_LAST_RUNTIME_TUNE_SYNCED_VERSION_CODE =
+            "last_runtime_tune_synced_version_code"
         private const val KEY_PENDING_UPDATE_APK_PATH = "pending_update_apk_path"
         private const val KEY_PENDING_TIVIMATE_UPDATE_APK_PATH = "pending_tivimate_update_apk_path"
         private const val KEY_XTREAM_USERNAME = "xtream_username"

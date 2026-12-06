@@ -3,7 +3,10 @@ package com.thothassistant.stepdaddy.gateway.routes
 import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
 import com.thothassistant.stepdaddy.gateway.diagnostics.StreamDiagnostics
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveClient
+import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveErrorClassifier
+import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveErrorClass
 import com.thothassistant.stepdaddy.gateway.upstream.HlsErrorManifest
+import com.thothassistant.stepdaddy.gateway.upstream.StreamHealingPolicy
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -138,7 +141,7 @@ class StreamRoutes(
                 httpStatus = 504,
                 latencyMs = System.currentTimeMillis() - t0,
                 ok = false,
-                detail = "upstream_timeout",
+                detail = "timeout:upstream_timeout",
             )
             respondStreamError(
                 call,
@@ -166,30 +169,34 @@ class StreamRoutes(
             )
         } catch (exc: Exception) {
             client.noteStreamFailure(id, exc)
-            val transient = isTransientStreamError(exc)
-            val status = when {
-                exc.message == "upstream_busy" -> HttpStatusCode.ServiceUnavailable
-                exc.message == "upstream_outage" -> HttpStatusCode.ServiceUnavailable
-                transient -> HttpStatusCode.GatewayTimeout
-                else -> HttpStatusCode.BadGateway
-            }
+            val decision = StreamHealingPolicy.decide(exc)
+            val transient = DaddyLiveErrorClassifier.isTransientError(exc)
+            val status = HttpStatusCode.fromValue(
+                DaddyLiveErrorClassifier.httpStatusFor(decision.errorClass),
+            )
+            val detail = "${decision.errorClass.name.lowercase()}:${exc.message?.take(60).orEmpty()}"
             StreamDiagnostics.recordResolve(
                 channelId = id,
                 httpStatus = status.value,
                 latencyMs = System.currentTimeMillis() - t0,
                 ok = false,
-                detail = exc.message?.take(80).orEmpty(),
+                detail = detail,
             )
+            val message = when (decision.errorClass) {
+                DaddyLiveErrorClass.OUTAGE ->
+                    "upstream connectivity degraded; serving cached entries when available"
+                DaddyLiveErrorClass.BUSY -> "upstream_busy"
+                DaddyLiveErrorClass.TURNSTILE_TIMEOUT -> "turnstile_timeout — retry shortly"
+                DaddyLiveErrorClass.TOKEN_403 -> "playlist_token_forbidden"
+                DaddyLiveErrorClass.TIMEOUT -> "upstream timeout — retry shortly"
+                else -> exc.message ?: "upstream_error"
+            }
             respondStreamError(
                 call,
                 hlsErrors = hlsErrors,
                 status = status,
-                message = if (exc.message == "upstream_outage") {
-                    "upstream connectivity degraded; serving cached entries when available"
-                } else {
-                    exc.message ?: "upstream_error"
-                },
-                retryAfter = if (transient || exc.message == "upstream_busy" || exc.message == "upstream_outage") "3" else null,
+                message = message,
+                retryAfter = if (transient) "3" else null,
             )
         }
     }
@@ -220,23 +227,4 @@ class StreamRoutes(
         )
     }
 
-    private fun isTransientStreamError(exc: Exception): Boolean {
-        if (exc is TimeoutCancellationException) {
-            return true
-        }
-        if (exc.message == "upstream_busy") {
-            return true
-        }
-        if (exc.message == "upstream_outage") {
-            return true
-        }
-        val message = exc.message.orEmpty()
-        if (message.contains("timeout", ignoreCase = true)) {
-            return true
-        }
-        if (message.contains("timed out", ignoreCase = true)) {
-            return true
-        }
-        return false
-    }
 }

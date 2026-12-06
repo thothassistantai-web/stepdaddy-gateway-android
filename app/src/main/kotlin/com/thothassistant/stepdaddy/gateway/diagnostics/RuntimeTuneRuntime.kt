@@ -12,6 +12,11 @@ object RuntimeTuneRuntime {
     /** Shared limiters so /debug can report in-flight counts. */
     val contentProxyLimiter = DynamicSlotLimiter()
     val upstreamFetchLimiter = DynamicSlotLimiter()
+    /**
+     * Separate from [upstreamFetchLimiter]: WebView Turnstile solves must not pin hub/CDN
+     * resolve slots for 40–70s (that cascade is TiviMate `upstream_busy` 503).
+     */
+    val turnstileLimiter = DynamicSlotLimiter()
 
     val isActive: Boolean
         get() = applied != null
@@ -118,9 +123,9 @@ object RuntimeTuneRuntime {
                 contentProxyWaitMs = t.contentProxyWaitMs?.coerceIn(1_000L, 60_000L),
                 upstreamFetchMaxConcurrent = t.upstreamFetchMaxConcurrent?.coerceIn(1, 8),
                 upstreamFetchWaitMs = t.upstreamFetchWaitMs?.coerceIn(1_000L, 60_000L),
-                streamFetchTimeoutMs = t.streamFetchTimeoutMs?.coerceIn(5_000L, 90_000L),
-                mirrorAttemptTimeoutMs = t.mirrorAttemptTimeoutMs?.coerceIn(2_000L, 45_000L),
-                dlhdRaceTimeoutMs = t.dlhdRaceTimeoutMs?.coerceIn(3_000L, 60_000L),
+                streamFetchTimeoutMs = t.streamFetchTimeoutMs?.coerceIn(5_000L, 120_000L),
+                mirrorAttemptTimeoutMs = t.mirrorAttemptTimeoutMs?.coerceIn(2_000L, 90_000L),
+                dlhdRaceTimeoutMs = t.dlhdRaceTimeoutMs?.coerceIn(3_000L, 90_000L),
                 streamCacheTtlMs = t.streamCacheTtlMs?.coerceIn(1_000L, 600_000L),
                 livePlaylistCacheTtlMs = t.livePlaylistCacheTtlMs?.coerceIn(500L, 30_000L),
                 upstreamCacheTtlMs = t.upstreamCacheTtlMs?.coerceIn(1_000L, 600_000L),
