@@ -1,11 +1,11 @@
 {
-  "versionCode": 30081,
-  "versionName": "3.0.81",
-  "apkUrl": "https://github.com/thothassistantai-web/stepdaddy-gateway-android/releases/download/v3.0.81/stepdaddy-gateway-3.0.81-release.apk",
-  "apkUrlDebug": "https://github.com/thothassistantai-web/stepdaddy-gateway-android/releases/download/v3.0.81/stepdaddy-gateway-3.0.81-debug.apk",
-  "apkSha256": "587e4045c27066a2ec22f9bb7a337cc3708715780edfa9b6bf8c1482f44c5eb4",
-  "apkSha256Debug": "0885567b7aa917fbc0ea4c0bb0b9728007b86fac5053785ba1db0123eaceed6c",
-  "releaseNotes": "**DDL 503/504 healing** \u2014 playlist-token HTTP 403 is classified as CDN token refusal (not mirror-dead), so hub/mirror walk continues; longer hub/mirror budgets; ContentRoutes avoids LinkedHashMap negotiation hangs that held proxy slots.",
+  "versionCode": 30083,
+  "versionName": "3.0.83",
+  "apkUrl": "https://github.com/thothassistantai-web/stepdaddy-gateway-android/releases/download/v3.0.83/stepdaddy-gateway-3.0.83-release.apk",
+  "apkUrlDebug": "https://github.com/thothassistantai-web/stepdaddy-gateway-android/releases/download/v3.0.83/stepdaddy-gateway-3.0.83-debug.apk",
+  "apkSha256": "c7dd952fac0eb0970513390db9e5c872f70dc41f371d4face04b51e1bde81332",
+  "apkSha256Debug": "94a935f5c3e99d224673b16eaa810bc7ee93ffe26c0ea0fe6b7ff780c8ac2047",
+  "releaseNotes": "**No \"Appear on top\" prompt** \u2014 the gateway no longer opens Android's overlay-permission settings page on launch, so it never covers TiviMate when SYSTEM_ALERT_WINDOW is denied.",
   "updateType": "optional",
   "mandatory": false
 }

@@ -245,7 +245,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestRuntimePermissions() {
         PermissionHelper.requestNotificationPermission(this)
-        PermissionHelper.requestOverlayPermission(this)
         if (!PermissionHelper.isBatteryOptimizationIgnored(this)) {
             PermissionHelper.requestBatteryOptimizationExemption(this)
         }
