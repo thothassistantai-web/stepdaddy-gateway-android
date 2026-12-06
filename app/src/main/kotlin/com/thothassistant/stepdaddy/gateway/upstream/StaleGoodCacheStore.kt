@@ -32,9 +32,11 @@ class StaleGoodCacheStore(context: Context) {
             .put("saved_at", System.currentTimeMillis())
             .put("channel_id", channelId)
             .put("playlist", playlist)
+        val now = System.currentTimeMillis()
         prefs.edit()
             .putString(streamKey(cacheKey), payload.toString())
-            .putLong(lastSuccessKey(channelId), System.currentTimeMillis())
+            .putLong(savedAtKey(streamKey(cacheKey)), now)
+            .putLong(lastSuccessKey(channelId), now)
             .apply()
         trimToMaxEntries()
     }
@@ -64,9 +66,11 @@ class StaleGoodCacheStore(context: Context) {
             .put("playlist_text", manifest.playlistText)
             .put("master_url", manifest.masterUrl)
             .put("referer_host", manifest.refererHost)
+        val now = System.currentTimeMillis()
         prefs.edit()
             .putString(upstreamKey(channelId), payload.toString())
-            .putLong(lastSuccessKey(channelId), System.currentTimeMillis())
+            .putLong(savedAtKey(upstreamKey(channelId)), now)
+            .putLong(lastSuccessKey(channelId), now)
             .apply()
         trimToMaxEntries()
     }
@@ -80,16 +84,30 @@ class StaleGoodCacheStore(context: Context) {
         return ts.takeIf { it > 0L }
     }
 
+    /** Channels with a recent good resolve, newest first (boot warmup seed list). */
+    fun recentChannelIds(limit: Int, maxAgeMs: Long = GatewayConfig.STALE_DISK_TTL_MS): List<String> {
+        val now = System.currentTimeMillis()
+        return prefs.all.entries
+            .asSequence()
+            .filter { it.key.startsWith("last_ok:") }
+            .mapNotNull { e -> (e.value as? Long)?.let { e.key.removePrefix("last_ok:") to it } }
+            .filter { now - it.second <= maxAgeMs }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(limit)
+            .toList()
+    }
+
     fun purgeExpired(maxAgeMs: Long) {
         val now = System.currentTimeMillis()
         val editor = prefs.edit()
         var removed = 0
         for ((key, value) in prefs.all) {
             if (!key.startsWith("stream:") && !key.startsWith("upstream:")) continue
-            val savedAt = runCatching { JSONObject(value as String).getLong("saved_at") }.getOrNull()
-                ?: continue
+            val savedAt = savedAtOf(key, value) ?: continue
             if (now - savedAt > maxAgeMs) {
                 editor.remove(key)
+                editor.remove(savedAtKey(key))
                 removed++
             }
         }
@@ -100,23 +118,34 @@ class StaleGoodCacheStore(context: Context) {
     }
 
     private fun trimToMaxEntries() {
-        val streamKeys = prefs.all.keys.filter { it.startsWith("stream:") }
-        val upstreamKeys = prefs.all.keys.filter { it.startsWith("upstream:") }
-        val total = streamKeys.size + upstreamKeys.size
+        val all = prefs.all
+        val entryKeys = all.keys.filter { it.startsWith("stream:") || it.startsWith("upstream:") }
+        val total = entryKeys.size
         if (total <= GatewayConfig.STALE_DISK_MAX_ENTRIES) return
 
-        val ranked = (streamKeys + upstreamKeys).mapNotNull { key ->
-            val raw = prefs.getString(key, null) ?: return@mapNotNull null
-            val savedAt = runCatching { JSONObject(raw).getLong("saved_at") }.getOrNull()
-            savedAt?.let { key to it }
+        // Rank by the small `ts:` sidecar longs — parsing every 100–250KB playlist JSON on each
+        // save was a boot-time GC storm (heap ~147MB, 5s pauses on S21/ONN).
+        val ranked = entryKeys.mapNotNull { key ->
+            savedAtOf(key, all[key])?.let { key to it }
         }.sortedBy { it.second }
 
         val editor = prefs.edit()
         val toRemove = total - GatewayConfig.STALE_DISK_MAX_ENTRIES
-        ranked.take(toRemove).forEach { (key, _) -> editor.remove(key) }
+        ranked.take(toRemove).forEach { (key, _) ->
+            editor.remove(key)
+            editor.remove(savedAtKey(key))
+        }
         editor.apply()
         Log.d(TAG, "Trimmed $toRemove oldest disk stale entries (cap=${GatewayConfig.STALE_DISK_MAX_ENTRIES})")
     }
+
+    private fun savedAtOf(key: String, value: Any?): Long? {
+        val sidecar = prefs.getLong(savedAtKey(key), 0L)
+        if (sidecar > 0L) return sidecar
+        return runCatching { JSONObject(value as String).getLong("saved_at") }.getOrNull()
+    }
+
+    private fun savedAtKey(entryKey: String): String = "ts:$entryKey"
 
     private fun streamKey(cacheKey: String): String = "stream:$cacheKey"
 

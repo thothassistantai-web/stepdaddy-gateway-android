@@ -152,7 +152,10 @@ class ResportzHtmlParserTest {
         // Hub budget must cover slow dembed (~650KB) on S21 Wi‑Fi / ONN LTE jitter.
         assertTrue(GatewayConfig.HUB_PAGE_TIMEOUT_MS in 5_000L..8_000L)
         assertTrue(GatewayConfig.M3U8_FETCH_TIMEOUT_MS >= 3_000L)
-        assertTrue(GatewayConfig.MIRROR_ATTEMPT_TIMEOUT_MS >= GatewayConfig.HUB_PAGE_TIMEOUT_MS * 2)
+        // ~8s mirror cap: hub page fits with margin; the reserved m3u8 GET gets its own
+        // extension (MirrorManifestFetcher) so a slow-but-alive mirror is not struck.
+        assertTrue(GatewayConfig.MIRROR_ATTEMPT_TIMEOUT_MS >= GatewayConfig.HUB_PAGE_TIMEOUT_MS + 2_000L)
+        assertTrue(GatewayConfig.MIRROR_ATTEMPT_TIMEOUT_MS <= 10_000L)
         assertTrue(GatewayConfig.DEPRIORITIZED_HUB_MIN_REMAINING_MS >= GatewayConfig.M3U8_FETCH_TIMEOUT_MS - 500L)
         assertTrue(GatewayConfig.WINNING_EMBED_CACHE_TTL_MS >= 3_600_000L)
     }

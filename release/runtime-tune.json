@@ -1,19 +1,22 @@
 {
-  "version": 17,
+  "version": 18,
   "minAppVersion": "3.0.68",
-  "message": "S21/DDL: longer mirror attempt + hub budget; disable hedged race under playlist-token 403 thrash",
+  "message": "3.0.84: 8s mirror cap, Turnstile never strikes mirrors, 20s master cache, 4 upstream slots, lockout backoff 10s capped 60s",
   "tune": {
     "contentProxyMaxConcurrent": 4,
     "contentProxyWaitMs": 8000,
-    "upstreamFetchMaxConcurrent": 3,
-    "upstreamFetchWaitMs": 18000,
-    "streamFetchTimeoutMs": 28000,
-    "mirrorAttemptTimeoutMs": 14000,
-    "dlhdRaceTimeoutMs": 20000,
-    "streamCacheTtlMs": 2500,
+    "upstreamFetchMaxConcurrent": 4,
+    "upstreamFetchWaitMs": 6000,
+    "streamFetchTimeoutMs": 40000,
+    "mirrorAttemptTimeoutMs": 8000,
+    "dlhdRaceTimeoutMs": 10000,
+    "streamCacheTtlMs": 20000,
     "livePlaylistCacheTtlMs": 2500,
-    "upstreamCacheTtlMs": 2500,
+    "upstreamCacheTtlMs": 20000,
     "dlhdPkParallelProbeCount": 2,
-    "hedgedMirrorRaceEnabled": false
+    "hedgedMirrorRaceEnabled": false,
+    "outageBreakerBaseMs": 10000,
+    "outageBreakerMaxMs": 60000,
+    "turnstileChannelCooldownMs": 90000
   }
 }

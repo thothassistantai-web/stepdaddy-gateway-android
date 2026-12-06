@@ -170,6 +170,9 @@ object DaddyLiveErrorClassifier {
         if (m == "turnstile_busy") return true
         // Provider disabled: soft-serve instead of TOKEN_403 purge/retry loops.
         if (m.contains("turnstile_ticket_provider_unconfigured")) return true
+        // Per-channel cooldown after a handshake failure — fail fast with 504, no mirror strike.
+        if (m.contains("turnstile_cooldown")) return true
+        if (m.contains("turnstile_solver_paused")) return true
         if (m.contains("poll_timeout")) return true
         if (m.contains("turnstile_webview_timeout")) return true
         if (m.contains("turnstile_webview_poll_timeout")) return true

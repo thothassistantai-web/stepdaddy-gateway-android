@@ -10,6 +10,7 @@ import com.thothassistant.stepdaddy.gateway.upstream.GatewayConfig
 import com.thothassistant.stepdaddy.gateway.upstream.HlsImageSegmentUnwrapper
 import com.thothassistant.stepdaddy.gateway.upstream.HttpStatusException
 import com.thothassistant.stepdaddy.gateway.upstream.M3u8Rewriter
+import com.thothassistant.stepdaddy.gateway.upstream.UserStreamActivity
 import com.thothassistant.stepdaddy.gateway.upstream.executeAsync
 import com.thothassistant.stepdaddy.gateway.upstream.getText
 import io.ktor.http.ContentType
@@ -59,6 +60,7 @@ class ContentRoutes(
     }
 
     suspend fun content(call: ApplicationCall, encryptedPath: String) {
+        UserStreamActivity.touch()
         val upstreamUrl = runCatching { ContentCrypto.decrypt(encryptedPath) }
             .getOrElse {
                 respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_path"))
@@ -77,6 +79,7 @@ class ContentRoutes(
     }
 
     suspend fun vodContent(call: ApplicationCall, encryptedUrl: String, encryptedReferer: String) {
+        UserStreamActivity.touch()
         val upstreamUrl = runCatching { ContentCrypto.decrypt(encryptedUrl) }
             .getOrElse {
                 respondJsonError(call, HttpStatusCode.BadRequest, mapOf("error" to "invalid_vod_url"))

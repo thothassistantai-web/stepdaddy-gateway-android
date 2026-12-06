@@ -40,6 +40,8 @@ class ResportzParser(
 ) {
     private val playlistTokens = TokenCache<PlaylistToken>()
     private val pageTickets = TokenCache<PageTicket>()
+    /** dembed page tickets shared across edge channels (keyed by dembed origin), ~2 min. */
+    private val sharedPageTickets = TokenCache<PageTicket>()
     private val playlistTokenLocks = ConcurrentHashMap<String, Mutex>()
     private val dlhdPathFailureCounts = ConcurrentHashMap<String, Int>()
     private val dlhdPathCooldownUntilMs = ConcurrentHashMap<String, Long>()
@@ -450,6 +452,7 @@ class ResportzParser(
         Log.d(TAG, "resportz watch $watchUrl")
         val watchHtml = getHtmlText(watchUrl, referer)
         Log.d(TAG, "resportz watch ok (${watchHtml.length} bytes)")
+        TurnstileAttemptSignal.current()?.markMirrorResponded()
 
         // Direct m3u8 / _econfig on the watch page itself (modern hubs).
         ResportzHtmlParser.extractM3u8Url(watchHtml)?.let { match ->
@@ -638,6 +641,7 @@ class ResportzParser(
     fun clearAuthCaches(reason: String = "heal") {
         playlistTokens.clear()
         pageTickets.clear()
+        sharedPageTickets.clear()
         Log.i(TAG, "cleared playlist-token/page-ticket caches ($reason)")
     }
 
@@ -669,10 +673,20 @@ class ResportzParser(
             GatewayConfig.M3U8_FETCH_TIMEOUT_MS
         }
         Log.d(TAG, "m3u8_reserved timeoutMs=$fetchTimeoutMs turnstile=$needsTurnstile")
-        return withContext(NonCancellable) {
-            withTimeout(fetchTimeoutMs) {
-                fetchM3u8Text(m3u8Url, referer)
+        val signal = TurnstileAttemptSignal.current()
+        signal?.markM3u8Reserved()
+        return try {
+            withContext(NonCancellable) {
+                withTimeout(fetchTimeoutMs) {
+                    fetchM3u8Text(m3u8Url, referer)
+                }
             }
+        } catch (exc: TimeoutCancellationException) {
+            if (signal?.handshakeStarted == true) {
+                signal.markFailed("turnstile_timeout")
+                throw TurnstileHandshakeException("turnstile_timeout")
+            }
+            throw exc
         }
     }
 
@@ -686,6 +700,9 @@ class ResportzParser(
         for (candidate in candidates) {
             try {
                 return candidate to getText(candidate, referer)
+            } catch (exc: TurnstileHandshakeException) {
+                // Alternate rendition URLs hit the same dembed gate — never re-solve per candidate.
+                throw exc
             } catch (exc: Exception) {
                 lastError = exc
                 Log.d(TAG, "m3u8 fetch failed for $candidate: ${exc.message}")
@@ -742,12 +759,17 @@ class ResportzParser(
             throw HttpStatusException(exc.code, url.toHttpUrl(), exc.responseMessage)
         }
         return try {
-            readAuthorized(token(false))
-        } catch (exc: HttpStatusException) {
-            if (exc.code != 403) throw exc
-            playlistTokens.invalidate(cacheKey)
-            pageTickets.invalidate("page|$cacheKey")
-            readAuthorized(token(true))
+            try {
+                readAuthorized(token(false))
+            } catch (exc: HttpStatusException) {
+                if (exc.code != 403) throw exc
+                playlistTokens.invalidate(cacheKey)
+                pageTickets.invalidate("page|$cacheKey")
+                readAuthorized(token(true))
+            }
+        } catch (exc: TurnstileHandshakeException) {
+            TurnstileAttemptSignal.current()?.markFailed(exc.message ?: "turnstile_failed")
+            throw exc
         }
     }
 
@@ -762,6 +784,14 @@ class ResportzParser(
         cacheKey: String,
         force: Boolean,
     ): PlaylistToken {
+        val signal = TurnstileAttemptSignal.current()
+        signal?.failureReason?.let { reason ->
+            // This attempt already failed the handshake — do not solve again on another watch URL.
+            throw TurnstileHandshakeException(reason)
+        }
+        // The mirror already answered; from here on (bootstrap, solver queue, redeem, token)
+        // the time belongs to the dembed gate and must never be booked as a mirror timeout.
+        signal?.markStarted()
         val bootstrapHtml = client.getText(
             Request.Builder().url(referer)
                 .header("User-Agent", GatewayConfig.USER_AGENT)
@@ -772,10 +802,29 @@ class ResportzParser(
             ?: throw TurnstileHandshakeException("dembed_challenge_missing")
         Log.i(TAG, "turnstile_sitekey_verified=${challenge.siteKey == DembedBootstrapSitekeyExtractor.VERIFIED_DEMBED_SITE_KEY} channel=$slug")
         val pageTicketKey = "page|$cacheKey"
+        val sharedKey = sharedTicketKey(referer)
         val cachedPage = if (!force) {
             pageTickets.get(pageTicketKey)?.takeIf { it.isUsable() }
         } else {
             null
+        }
+        val sharedPage = if (cachedPage == null) {
+            sharedPageTickets.get(sharedKey)?.takeIf { it.isUsable() }
+        } else {
+            null
+        }
+        val edgeBase = challenge.edgeBase.ifBlank { "https://$edgeHost" }
+        if (sharedPage != null) {
+            try {
+                val exchanged = playlistTokenClient.exchange(edgeBase, slug, sharedPage, referer)
+                playlistTokens.put(cacheKey, exchanged, exchanged.expiresAtMs - System.currentTimeMillis())
+                Log.i(TAG, "shared_page_ticket_reused channel=$slug")
+                return exchanged
+            } catch (exc: TurnstileHandshakeException) {
+                // Ticket is bound to another channel's challenge — solve fresh once.
+                sharedPageTickets.invalidate(sharedKey)
+                Log.d(TAG, "shared_page_ticket_rejected channel=$slug: ${exc.message}")
+            }
         }
         val pageTicket: PageTicket = cachedPage ?: obtainFreshPageTicket(
             challenge = challenge,
@@ -783,7 +832,6 @@ class ResportzParser(
             slug = slug,
             pageTicketKey = pageTicketKey,
         )
-        val edgeBase = challenge.edgeBase.ifBlank { "https://$edgeHost" }
         val exchanged = playlistTokenClient.exchange(edgeBase, slug, pageTicket, referer)
         playlistTokens.put(cacheKey, exchanged, exchanged.expiresAtMs - System.currentTimeMillis())
         Log.d(TAG, "playlist_token_exchanged channel=$slug ttlMs=${exchanged.expiresAtMs - System.currentTimeMillis()}")
@@ -802,6 +850,9 @@ class ResportzParser(
     ): PageTicket {
         // Release hub/CDN semaphore before WebView — token obtain is owned by the
         // Turnstile agent path; healer owns not blocking TiviMate on that wait.
+        if (TurnstileAttemptSignal.current()?.allowSolve == false) {
+            throw TurnstileHandshakeException(BackgroundResolve.DEFERRED_REASON)
+        }
         beforeTurnstileObtain()
         val turnstileLim =
             com.thothassistant.stepdaddy.gateway.diagnostics.RuntimeTuneRuntime.turnstileLimiter
@@ -813,6 +864,18 @@ class ResportzParser(
             throw TurnstileHandshakeException("turnstile_busy")
         }
         try {
+            TurnstileAttemptSignal.current()?.markStarted()
+            // Preferred: solve + redeem inside the solving browser context (its own cookies/UA).
+            turnstileTicketProvider.obtainPageTicket(challenge, referer)?.let { inPage ->
+                pageTickets.put(pageTicketKey, inPage, inPage.expiresAtMs - System.currentTimeMillis())
+                sharedPageTickets.put(
+                    sharedTicketKey(referer),
+                    inPage,
+                    minOf(GatewayConfig.SHARED_PAGE_TICKET_TTL_MS, inPage.expiresAtMs - System.currentTimeMillis()),
+                )
+                Log.i(TAG, "dembed_page_ticket_redeemed_in_page channel=$slug cookies=${inPage.cookies.size}")
+                return inPage
+            }
             val cfToken = turnstileTicketProvider.obtain(challenge.siteKey, referer)
             Log.d(
                 TAG,
@@ -829,6 +892,11 @@ class ResportzParser(
                 throw exc
             }
             pageTickets.put(pageTicketKey, ticket, ticket.expiresAtMs - System.currentTimeMillis())
+            sharedPageTickets.put(
+                sharedTicketKey(referer),
+                ticket,
+                minOf(GatewayConfig.SHARED_PAGE_TICKET_TTL_MS, ticket.expiresAtMs - System.currentTimeMillis()),
+            )
             Log.d(
                 TAG,
                 "dembed_page_ticket_redeemed channel=$slug " +
@@ -839,6 +907,9 @@ class ResportzParser(
             turnstileLim.release()
         }
     }
+
+    private fun sharedTicketKey(referer: String): String =
+        "shared|${CdnPlaylistAccess.origin(referer) ?: referer.substringBefore('?')}"
 
     private data class CachedWinningEmbed(
         val embedUrl: String,

@@ -34,8 +34,8 @@ fun readStepdaddyVersionProp(name: String, default: String): String {
         ?.trim()
         ?: default
 }
-val stepdaddyVersionName = readStepdaddyVersionProp("STEPDADDY_VERSION", "3.0.83")
-val stepdaddyVersionCode = readStepdaddyVersionProp("VERSION_CODE", "30083").toInt()
+val stepdaddyVersionName = readStepdaddyVersionProp("STEPDADDY_VERSION", "3.0.84")
+val stepdaddyVersionCode = readStepdaddyVersionProp("VERSION_CODE", "30084").toInt()
 
 val localProps = Properties()
 val localPropsFile = rootProject.file("local.properties")
@@ -206,6 +206,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    // Real org.json for JVM unit tests (android.jar stubs throw "not mocked").
+    testImplementation("org.json:json:20231013")
 
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")

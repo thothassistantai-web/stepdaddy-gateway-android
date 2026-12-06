@@ -63,6 +63,8 @@ data class HealingSnapshot(
     val lastMaintenanceMs: Long? = null,
     val upstreamInFlight: Int = 0,
     val turnstileInFlight: Int = 0,
+    val turnstileCooldownChannels: Int = 0,
+    val bootWarmup: String = "idle",
 )
 
 data class CanarySnapshot(

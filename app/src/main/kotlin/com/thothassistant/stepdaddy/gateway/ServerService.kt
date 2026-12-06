@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.thothassistant.stepdaddy.gateway.admin.GatewayAdminController
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import com.thothassistant.stepdaddy.gateway.ui.dashboard.GatewayDiagnostics
 import com.thothassistant.stepdaddy.gateway.ui.dashboard.GatewayMessageBus
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveClient
@@ -33,6 +34,7 @@ class ServerService : LifecycleService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var startInFlight = false
+    private val httpPortCheckInFlight = AtomicBoolean(false)
     private var httpHealthCheckPosted = false
     private var tiviMateWatchPosted = false
 
@@ -116,11 +118,43 @@ class ServerService : LifecycleService() {
     /** Nudge from [GatewayStartHelper] when FGS is alive but CIO engine dropped. */
     private fun ensureGatewayListening() {
         if (gatewayServer?.isRunning == true) {
-            environment.serverRunning = true
-            updateRunningNotification()
+            restartHttpServerIfPortClosed("ensure_gateway")
             return
         }
         startGateway(skipReadySurface = true)
+    }
+
+    /**
+     * Engine reports running but the loopback port refuses connections → stop + restart the
+     * HTTP server in-process (instead of the start helper looping every 2s). A port that
+     * accepts but answers slowly (GC pause) is left alone.
+     */
+    private fun restartHttpServerIfPortClosed(reason: String) {
+        if (!httpPortCheckInFlight.compareAndSet(false, true)) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val port = environment.port
+                if (LoopbackHttp.isPortListening(port, PORT_CHECK_TIMEOUT_MS)) {
+                    environment.serverRunning = true
+                    mainHandler.post { updateRunningNotification() }
+                    return@launch
+                }
+                delay(PORT_CHECK_RETRY_DELAY_MS)
+                if (LoopbackHttp.isPortListening(port, PORT_CHECK_TIMEOUT_MS)) {
+                    environment.serverRunning = true
+                    return@launch
+                }
+                GatewayDiagnostics.warn(TAG, "HTTP port $port closed while engine running ($reason); restarting server")
+                startMutex.withLock {
+                    runCatching { gatewayServer?.stop() }
+                    gatewayServer = null
+                    environment.serverRunning = false
+                }
+                mainHandler.post { startGateway(skipReadySurface = true) }
+            } finally {
+                httpPortCheckInFlight.set(false)
+            }
+        }
     }
 
     private fun startGateway(skipReadySurface: Boolean = false) {
@@ -288,6 +322,8 @@ class ServerService : LifecycleService() {
                         GatewayStartHelper.scheduleFireBootFallbacks(this@ServerService)
                     }
                     GatewayDiagnostics.info(TAG, "Gateway listening on ${environment.loopbackBase()} ($channelCount channels)")
+                    // Serial post-bind warmup (stale-good + prewarm list); single walker, user-yielding.
+                    client.schedulePrewarmDelayed()
                     if (!memoryLite) {
                         scheduleDeferredBootEpgBuild(client)
                     } else {
@@ -312,6 +348,8 @@ class ServerService : LifecycleService() {
                                             channelId,
                                             useProxy = true,
                                             apiUrl = environment.loopbackBase(),
+                                            allowUnlisted = true,
+                                            background = true,
                                         )
                                     }
                                     true
@@ -657,9 +695,12 @@ class ServerService : LifecycleService() {
                     return
                 }
                 if (environment.tivimateWatchEnabled && TiviMateWatch.isTiviMateLikelyActive(this@ServerService)) {
-                    if (!GatewayStartHelper.isGatewayHealthy(this@ServerService)) {
-                        Log.i(TAG, "TiviMate active; ensuring gateway health")
-                        GatewayStartHelper.startIfNeeded(this@ServerService, "TiviMateWatch", allowReschedule = false)
+                    // Loopback /health probe is blocking network I/O — never on the main looper.
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        if (!GatewayStartHelper.isGatewayHealthy(this@ServerService)) {
+                            Log.i(TAG, "TiviMate active; ensuring gateway health")
+                            GatewayStartHelper.startIfNeeded(this@ServerService, "TiviMateWatch", allowReschedule = false)
+                        }
                     }
                 }
                 mainHandler.postDelayed(this, TIVIMATE_WATCH_MS)
@@ -680,6 +721,8 @@ class ServerService : LifecycleService() {
                 if (gatewayServer?.isRunning != true && !startInFlight) {
                     Log.w(TAG, "HTTP server not listening; restarting gateway block")
                     startGateway(skipReadySurface = true)
+                } else if (!startInFlight) {
+                    restartHttpServerIfPortClosed("http_health_check")
                 }
                 mainHandler.postDelayed(this, HTTP_HEALTH_CHECK_MS)
             }
@@ -709,6 +752,8 @@ class ServerService : LifecycleService() {
 
     companion object {
         private const val TAG = "ServerService"
+        private const val PORT_CHECK_TIMEOUT_MS = 2_000
+        private const val PORT_CHECK_RETRY_DELAY_MS = 1_500L
         @Volatile
         var isServiceActive: Boolean = false
             private set

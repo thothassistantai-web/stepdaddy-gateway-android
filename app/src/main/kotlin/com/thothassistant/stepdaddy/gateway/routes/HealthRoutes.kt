@@ -205,6 +205,8 @@ class HealthRoutes(
                 lastMaintenanceMs = healing.lastMaintenanceMs,
                 upstreamInFlight = healing.upstreamInFlight,
                 turnstileInFlight = healing.turnstileInFlight,
+                turnstileCooldownChannels = healing.turnstileCooldownChannels,
+                bootWarmup = healing.bootWarmup,
             ),
             audio = buildAudioPlaybackPrefs(),
         )

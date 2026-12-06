@@ -83,6 +83,12 @@ object RuntimeTuneRuntime {
                 ?: GatewayConfig.DEFAULT_DLHD_PK_PARALLEL_PROBE_COUNT,
             hedgedMirrorRaceEnabled = t?.hedgedMirrorRaceEnabled
                 ?: GatewayConfig.DEFAULT_HEDGED_MIRROR_RACE_ENABLED,
+            outageBreakerBaseMs = t?.outageBreakerBaseMs
+                ?: GatewayConfig.DEFAULT_OUTAGE_BREAKER_BASE_MS,
+            outageBreakerMaxMs = t?.outageBreakerMaxMs
+                ?: GatewayConfig.DEFAULT_OUTAGE_BREAKER_MAX_MS,
+            turnstileChannelCooldownMs = t?.turnstileChannelCooldownMs
+                ?: GatewayConfig.DEFAULT_TURNSTILE_CHANNEL_COOLDOWN_MS,
         )
     }
 
@@ -102,6 +108,9 @@ object RuntimeTuneRuntime {
             upstreamCacheTtlMs = patch.upstreamCacheTtlMs ?: cur.upstreamCacheTtlMs,
             dlhdPkParallelProbeCount = patch.dlhdPkParallelProbeCount ?: cur.dlhdPkParallelProbeCount,
             hedgedMirrorRaceEnabled = patch.hedgedMirrorRaceEnabled ?: cur.hedgedMirrorRaceEnabled,
+            outageBreakerBaseMs = patch.outageBreakerBaseMs ?: cur.outageBreakerBaseMs,
+            outageBreakerMaxMs = patch.outageBreakerMaxMs ?: cur.outageBreakerMaxMs,
+            turnstileChannelCooldownMs = patch.turnstileChannelCooldownMs ?: cur.turnstileChannelCooldownMs,
         )
         val nextVersion = (applied?.pack?.version ?: 0) + 1
         apply(
@@ -131,6 +140,10 @@ object RuntimeTuneRuntime {
                 upstreamCacheTtlMs = t.upstreamCacheTtlMs?.coerceIn(1_000L, 600_000L),
                 dlhdPkParallelProbeCount = t.dlhdPkParallelProbeCount?.coerceIn(1, 5),
                 hedgedMirrorRaceEnabled = t.hedgedMirrorRaceEnabled,
+                outageBreakerBaseMs = t.outageBreakerBaseMs?.coerceIn(1_000L, 60_000L),
+                outageBreakerMaxMs = t.outageBreakerMaxMs
+                    ?.coerceIn(5_000L, GatewayConfig.OUTAGE_BREAKER_HARD_CAP_MS),
+                turnstileChannelCooldownMs = t.turnstileChannelCooldownMs?.coerceIn(10_000L, 300_000L),
             ),
         )
     }

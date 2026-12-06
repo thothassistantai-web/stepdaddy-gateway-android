@@ -28,6 +28,9 @@ data class RuntimeTuneValues(
     val upstreamCacheTtlMs: Long? = null,
     val dlhdPkParallelProbeCount: Int? = null,
     val hedgedMirrorRaceEnabled: Boolean? = null,
+    val outageBreakerBaseMs: Long? = null,
+    val outageBreakerMaxMs: Long? = null,
+    val turnstileChannelCooldownMs: Long? = null,
 )
 
 @Serializable
@@ -48,6 +51,9 @@ data class RuntimeTuneEffective(
     val upstreamCacheTtlMs: Long,
     val dlhdPkParallelProbeCount: Int,
     val hedgedMirrorRaceEnabled: Boolean,
+    val outageBreakerBaseMs: Long = 10_000L,
+    val outageBreakerMaxMs: Long = 60_000L,
+    val turnstileChannelCooldownMs: Long = 90_000L,
 )
 
 @Serializable

@@ -66,6 +66,10 @@ data class HealingStatus(
     val lastMaintenanceMs: Long? = null,
     val upstreamInFlight: Int = 0,
     val turnstileInFlight: Int = 0,
+    /** Channels currently in the per-channel Turnstile cooldown (never a mirror strike). */
+    val turnstileCooldownChannels: Int = 0,
+    /** Last serial boot warmup summary (ok/failed/skipped). */
+    val bootWarmup: String = "idle",
 )
 
 @Serializable

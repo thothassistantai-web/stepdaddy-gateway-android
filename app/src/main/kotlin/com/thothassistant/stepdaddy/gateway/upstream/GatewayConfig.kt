@@ -50,12 +50,11 @@ object GatewayConfig {
     const val SETUP_BOOTSTRAP_MAX_CHANNELS = 50
     const val CHANNEL_REFRESH_INTERVAL_MS = 600_000L
     /**
-     * Fresh rewritten live media playlist TTL. Must stay well under the CDN segment
-     * sliding window (~targetduration × 2–3). A 60s cache previously kept serving
-     * rolled-off `.ts` URLs → `/vod-content` HTTP 404 → sticky client 502s while the
-     * manifest route still returned 200 `#EXTM3U`.
+     * Fresh TTL for non-sliding-window playlists (masters / VOD). Live media playlists always
+     * use [LIVE_PLAYLIST_CACHE_TTL_MS] — a 60s live cache previously served rolled-off `.ts`
+     * URLs → `/vod-content` 404 → sticky 502s.
      */
-    const val DEFAULT_STREAM_CACHE_TTL_MS = 2_500L
+    const val DEFAULT_STREAM_CACHE_TTL_MS = 20_000L
     val STREAM_CACHE_TTL_MS: Long
         get() = RuntimeTuneRuntime.effective().streamCacheTtlMs
     /**
@@ -70,7 +69,7 @@ object GatewayConfig {
      * Fresh upstream playlist *body* TTL. After this, re-GET [UpstreamManifest.masterUrl]
      * instead of re-walking hubs (see [UPSTREAM_MASTER_BIND_TTL_MS]).
      */
-    const val DEFAULT_UPSTREAM_CACHE_TTL_MS = 2_500L
+    const val DEFAULT_UPSTREAM_CACHE_TTL_MS = 20_000L
     val UPSTREAM_CACHE_TTL_MS: Long
         get() = RuntimeTuneRuntime.effective().upstreamCacheTtlMs
     /**
@@ -98,7 +97,8 @@ object GatewayConfig {
      * Cold edge.CDN paths need dembed Turnstile WebView (~45s) + redeem + playlist-token
      * inside the reserved m3u8 fetch; 28s returned 504 while handshake was still running.
      */
-    const val DEFAULT_STREAM_FETCH_TIMEOUT_MS = 90_000L
+    /** v18: mirror cap (8s) + Turnstile extension (≤28s) + slack. */
+    const val DEFAULT_STREAM_FETCH_TIMEOUT_MS = 40_000L
     val STREAM_FETCH_TIMEOUT_MS: Long
         get() = RuntimeTuneRuntime.effective().streamFetchTimeoutMs
     /**
@@ -107,7 +107,8 @@ object GatewayConfig {
      * does not cancel the winning stream URL.
      */
     /** Must cover watch HTML + dembed hub (≥HUB_PAGE) + reserved m3u8 fetch. */
-    const val DEFAULT_MIRROR_ATTEMPT_TIMEOUT_MS = 14_000L
+    /** v18: 8s cap — Turnstile solving no longer lives inside this budget (see [TURNSTILE_ATTEMPT_EXTENSION_MS]). */
+    const val DEFAULT_MIRROR_ATTEMPT_TIMEOUT_MS = 8_000L
     val MIRROR_ATTEMPT_TIMEOUT_MS: Long
         get() = RuntimeTuneRuntime.effective().mirrorAttemptTimeoutMs
     /**
@@ -122,7 +123,25 @@ object GatewayConfig {
      * When the CDN URL requires `/api/playlist-token` + Turnstile, the reserved m3u8 fetch
      * must cover WebView solve (≤45s) + redeem + token exchange + playlist GET.
      */
-    const val M3U8_FETCH_WITH_TURNSTILE_TIMEOUT_MS = 70_000L
+    const val M3U8_FETCH_WITH_TURNSTILE_TIMEOUT_MS = 34_000L
+    /**
+     * When a mirror attempt hits its cap while the dembed handshake is running, wait this
+     * much longer (bounded by the resolve budget) instead of booking a false mirror timeout.
+     */
+    const val TURNSTILE_ATTEMPT_EXTENSION_MS = 28_000L
+    /** Hard wall clock for one headless WebView Turnstile solve (token + in-page redeem). */
+    const val TURNSTILE_SOLVE_TIMEOUT_MS = 22_000L
+    /** dembed page tickets are shared across edge channels for this long. */
+    const val SHARED_PAGE_TICKET_TTL_MS = 120_000L
+    /** Hidden in-process WebView solver (VirtualDisplay; no overlay permission). */
+    const val HEADLESS_TURNSTILE_ENABLED = true
+    /** After this many consecutive solver failures, pause solving for [HEADLESS_TURNSTILE_PAUSE_MS]. */
+    const val HEADLESS_TURNSTILE_MAX_FAILURES = 3
+    const val HEADLESS_TURNSTILE_PAUSE_MS = 60_000L
+    /** Per-channel cooldown after a Turnstile failure (never a mirror strike). */
+    const val DEFAULT_TURNSTILE_CHANNEL_COOLDOWN_MS = 90_000L
+    val TURNSTILE_CHANNEL_COOLDOWN_MS: Long
+        get() = RuntimeTuneRuntime.effective().turnstileChannelCooldownMs
     /** Skip deprioritized hubs (nontongo / rippleplays / …) when remaining budget is low. */
     const val DEPRIORITIZED_HUB_MIN_REMAINING_MS = 3_000L
     /** Multi-hour TTL for channelId → winning embed/tiestep URL cache. */
@@ -130,11 +149,11 @@ object GatewayConfig {
     /**
      * Parallel dlhd plus/cast race budget. Must cover watch HTML + embed + CDN m3u8 fetch.
      */
-    const val DEFAULT_DLHD_RACE_TIMEOUT_MS = 18_000L
+    const val DEFAULT_DLHD_RACE_TIMEOUT_MS = 10_000L
     val DLHD_RACE_TIMEOUT_MS: Long
         get() = RuntimeTuneRuntime.effective().dlhdRaceTimeoutMs
     /** Cap parallel stream resolves — keep modest so iptv CDN + TiviMate do not wedge LTE. */
-    const val DEFAULT_UPSTREAM_FETCH_MAX_CONCURRENT = 2
+    const val DEFAULT_UPSTREAM_FETCH_MAX_CONCURRENT = 4
     val UPSTREAM_FETCH_MAX_CONCURRENT: Int
         get() = RuntimeTuneRuntime.effective().upstreamFetchMaxConcurrent
     /**
@@ -142,7 +161,7 @@ object GatewayConfig {
      * Each call buffers a full segment (often 1–2 MB); unbounded concurrency OOMs ONN (~1.4 GiB)
      * and stalls the CIO loop → segment time ≫ #EXTINF → visual loop / HttpDataSource.
      */
-    const val DEFAULT_CONTENT_PROXY_MAX_CONCURRENT = 3
+    const val DEFAULT_CONTENT_PROXY_MAX_CONCURRENT = 4
     /**
      * Hard ceiling on low-RAM TV sticks even when runtime-tune asks for more (pack v9–12 used 8).
      * Eight in-flight 1–2 MB segments + unwrap copies GC-stall the stick until LMK kills FGS.
@@ -167,7 +186,7 @@ object GatewayConfig {
      * Keep well under typical #EXTINF (~6s) so a saturated proxy does not freeze the picture
      * for 12–20s before the player can soft-retry.
      */
-    const val DEFAULT_CONTENT_PROXY_WAIT_MS = 4_000L
+    const val DEFAULT_CONTENT_PROXY_WAIT_MS = 8_000L
     val CONTENT_PROXY_WAIT_MS: Long
         get() = RuntimeTuneRuntime.effective().contentProxyWaitMs
     /**
@@ -180,21 +199,31 @@ object GatewayConfig {
      * Max wait for a hub/CDN fetch slot. Keep short — when Turnstile WebViews previously
      * ran inside the same slot, waiters hit 18s `upstream_busy` storms. Prefer soft-serve.
      */
-    const val DEFAULT_UPSTREAM_FETCH_WAIT_MS = 4_000L
+    const val DEFAULT_UPSTREAM_FETCH_WAIT_MS = 6_000L
     val UPSTREAM_FETCH_WAIT_MS: Long
         get() = RuntimeTuneRuntime.effective().upstreamFetchWaitMs
     /** At most one dembed Turnstile WebView at a time (token obtain is exclusive). */
     const val TURNSTILE_MAX_CONCURRENT = 1
     /** Wall clock for dembed page-ticket redeem after WebView token (keeps limiter free). */
     const val PAGE_TICKET_REDEEM_TIMEOUT_MS = 12_000L
-    /** Fail-fast when another channel already owns the WebView (soft-serve instead). */
-    /** Wait for in-flight WebView+redeem instead of instant turnstile_busy storms. */
-    const val TURNSTILE_ACQUIRE_WAIT_MS = 12_000L
+    /**
+     * Wait for an in-flight headless solve+redeem (~12s typical) instead of instant
+     * turnstile_busy storms; still fits inside [M3U8_FETCH_WITH_TURNSTILE_TIMEOUT_MS].
+     */
+    const val TURNSTILE_ACQUIRE_WAIT_MS = 16_000L
     const val DEAD_MIRROR_TTL_MS = 300_000L
     const val MIRROR_FAILURE_BACKOFF_BASE_MS = 10_000L
-    const val MIRROR_FAILURE_BACKOFF_MAX_MS = 180_000L
-    const val OUTAGE_BREAKER_BASE_MS = 30_000L
-    const val OUTAGE_BREAKER_MAX_MS = 300_000L
+    /** Per-mirror backoff cap — 3.0.83 reached 160s and locked every channel out. */
+    const val MIRROR_FAILURE_BACKOFF_MAX_MS = 60_000L
+    /** Global lockout backoff: starts ~10s, doubles per open, hard-capped at 60s. */
+    const val DEFAULT_OUTAGE_BREAKER_BASE_MS = 10_000L
+    const val DEFAULT_OUTAGE_BREAKER_MAX_MS = 60_000L
+    /** Absolute ceiling even if a tune pack asks for more. */
+    const val OUTAGE_BREAKER_HARD_CAP_MS = 60_000L
+    val OUTAGE_BREAKER_BASE_MS: Long
+        get() = RuntimeTuneRuntime.effective().outageBreakerBaseMs
+    val OUTAGE_BREAKER_MAX_MS: Long
+        get() = RuntimeTuneRuntime.effective().outageBreakerMaxMs.coerceAtMost(OUTAGE_BREAKER_HARD_CAP_MS)
     const val OUTAGE_STALE_GRACE_TTL_MS = 1_800_000L
     const val STALE_DISK_MAX_ENTRIES = 64
     const val STALE_DISK_TTL_MS = 1_800_000L
@@ -226,6 +255,14 @@ object GatewayConfig {
     const val WATCHDOG_RESTART_THRESHOLD = 3
     const val STREAM_FAILURE_INVALIDATE_THRESHOLD = 2
     const val HEALING_LOG_MAX = 20
+    /** Boot warmup: one channel at a time, never while a user stream is open. */
+    const val BOOT_WARMUP_INITIAL_DELAY_MS = 8_000L
+    const val BOOT_WARMUP_STAGGER_MS = 4_000L
+    const val BOOT_WARMUP_MAX_BACKOFF_MS = 60_000L
+    const val BOOT_WARMUP_MAX_CHANNELS = 8
+    const val BOOT_WARMUP_RESOLVE_TIMEOUT_MS = 20_000L
+    /** A content/stream request within this window counts as "user stream open". */
+    const val USER_STREAM_ACTIVE_WINDOW_MS = 20_000L
 
     private val DEFAULT_DADDYLIVE_HOSTS = setOf(
         // Recognized hostnames (rotation still respects DADDYLIVE_BLOCKED_HOSTS).
@@ -301,7 +338,7 @@ object GatewayConfig {
     const val DLHD_HOST_COOLDOWN_MAX_MS = 120_000L
     /** Hedged mirror race: max wait for the first successful mirror. */
     const val HEDGED_MIRROR_RACE_TIMEOUT_MS = 6_000L
-    const val DEFAULT_HEDGED_MIRROR_RACE_ENABLED = true
+    const val DEFAULT_HEDGED_MIRROR_RACE_ENABLED = false
     val HEDGED_MIRROR_RACE_ENABLED: Boolean
         get() = RuntimeTuneRuntime.effective().hedgedMirrorRaceEnabled
     val XAMELEON_HOSTS = setOf("xameleon")

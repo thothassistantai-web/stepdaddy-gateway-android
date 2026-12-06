@@ -6,39 +6,31 @@ import com.thothassistant.stepdaddy.gateway.FireMemoryGuard
 import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
 import com.thothassistant.stepdaddy.gateway.diagnostics.RuntimeTuneRuntime
 import com.thothassistant.stepdaddy.gateway.epg.EpgChannelMapper
-import com.thothassistant.stepdaddy.gateway.epg.IptvOrgNameIndex
 import com.thothassistant.stepdaddy.gateway.epg.TvgIdResolver
 import com.thothassistant.stepdaddy.gateway.model.Channel
-import com.thothassistant.stepdaddy.gateway.model.UpstreamChannelRow
 import com.thothassistant.stepdaddy.gateway.model.UpstreamManifest
-import kotlinx.coroutines.CompletableDeferred
+import com.thothassistant.stepdaddy.gateway.turnstile.HeadlessTurnstileTicketProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import java.net.URL
-import kotlin.math.min
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DaddyLiveClient(
     private val environment: GatewayEnvironment,
     private val epgChannelMapper: EpgChannelMapper? = null,
-    private val tvgIdResolver: TvgIdResolver? = null,
+    tvgIdResolver: TvgIdResolver? = null,
     private val logoResolver: LogoResolver? = null,
     private val channelMetaStore: ChannelMetaStore? = null,
     resportzParser: ResportzParser? = null,
@@ -47,22 +39,28 @@ class DaddyLiveClient(
 ) {
     private val appContext = context.applicationContext
     private val fireLite = FireMemoryGuard.deferHeavyBootWork(appContext)
-    private val prefs = context.getSharedPreferences("stepdaddy_channels", Context.MODE_PRIVATE)
     private val staleGoodCacheStore = StaleGoodCacheStore(context)
-    private val channelNameOverrides = ChannelNameOverrides(context)
+    private val catalogStore = DaddyLiveCatalogStore(
+        context,
+        client,
+        epgChannelMapper,
+        tvgIdResolver,
+        logoResolver,
+        channelMetaStore,
+    )
     private val mirrorLatencyTracker = MirrorLatencyTracker()
     /** Per in-flight hub acquire: set true when Turnstile path released the slot early. */
-    private val hubSlotReleaseFlags = ArrayDeque<java.util.concurrent.atomic.AtomicBoolean>()
+    private val hubSlotReleaseFlags = ArrayDeque<AtomicBoolean>()
     private val hubSlotReleaseLock = Any()
 
     private val resportzParser: ResportzParser =
         resportzParser ?: ResportzParser(
             mirrorLatencyTracker = mirrorLatencyTracker,
-            // Never render dembed as a top-level WebView ("only works when embedded" overlay).
-            turnstileTicketProvider = UnavailableTurnstileTicketProvider,
+            // Hidden in-process WebView on an app-private virtual display — never a draw-over
+            // window and never the top-level dembed page ("only works when embedded").
+            turnstileTicketProvider = buildTurnstileProvider(appContext, client),
             beforeTurnstileObtain = { releaseUpstreamSlotForTurnstile() },
         )
-    private val json = Json { ignoreUnknownKeys = true }
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loadMutex = Mutex()
     private val cacheMutex = Mutex()
@@ -71,12 +69,20 @@ class DaddyLiveClient(
     private val zapPrewarm = StreamZapPrewarm(
         scope = refreshScope,
         resolve = { channelId ->
-            resolveStream(
-                channelId,
-                useProxy = true,
-                apiUrl = environment.loopbackBase(),
-            )
+            resolveStream(channelId, useProxy = true, apiUrl = environment.loopbackBase(), background = true)
         },
+    )
+    private val bootWarmup = BootStreamWarmup(
+        scope = refreshScope,
+        resolve = { channelId ->
+            resolveStream(channelId, useProxy = true, apiUrl = environment.loopbackBase(), background = true)
+        },
+        isUpstreamBusy = {
+            upstreamFetchSem.inFlight > 0 ||
+                RuntimeTuneRuntime.turnstileLimiter.inFlight > 0 ||
+                outageBreaker.isLockedOut()
+        },
+        log = { Log.i(TAG, it) },
     )
     @Volatile
     private var refreshInFlight = false
@@ -85,40 +91,32 @@ class DaddyLiveClient(
     private val upstreamCache = mutableMapOf<String, CachedUpstream>()
     /** Singleflight keys for background playlist soft-refresh. */
     private val streamRefreshInFlight = ConcurrentHashMap<String, Boolean>()
-    private val channelEmbedUrls = mutableMapOf<String, String>()
-    private val deadMirrors = mutableMapOf<String, Long>()
-    private val mirrorFailureCounts = mutableMapOf<String, Int>()
-    private val mirrorRetryAfterMs = mutableMapOf<String, Long>()
+    private val mirrorHealth = MirrorHealthRegistry()
+    private val outageBreaker = GlobalOutageBreaker()
     private val channelMirrorCooldowns = ChannelMirrorCooldowns()
+    private val turnstileCooldowns = TurnstileChannelCooldowns()
     private val streamFailures = mutableMapOf<String, Int>()
     private val invalidateCooldownUntilMs = mutableMapOf<String, Long>()
     private val healingLog = ArrayDeque<String>(GatewayConfig.HEALING_LOG_MAX)
     @Volatile
     private var lastHealingAction: String = "none"
     @Volatile
-    private var outageModeUntilMs: Long = 0L
-    @Volatile
-    private var consecutiveOutageOpens: Int = 0
-    @Volatile
     private var lastServedFromStaleCache: Boolean = false
     @Volatile
     private var lastUpstreamSuccessMs: Long = 0L
     @Volatile
-    private var lastCanarySnapshot: CanarySnapshot = CanarySnapshot()
-    @Volatile
     private var streamCacheHits: Long = 0L
     @Volatile
     private var streamCacheMisses: Long = 0L
-    @Volatile
-    private var lastMaintenanceMs: Long = 0L
-    /** Half-open: allow one recovery probe while outage backoff is still armed. */
-    @Volatile
-    private var breakerHalfOpen: Boolean = false
     private val errorClassCounts = ConcurrentHashMap<String, Long>()
 
     @Volatile
     var channels: List<Channel> = emptyList()
         private set
+
+    /** Fast membership set for unknown-id rejection (rebuilt with [channels]). */
+    @Volatile
+    private var channelIdSet: Set<String> = emptySet()
 
     @Volatile
     private var channelRevision: Int = 0
@@ -130,7 +128,46 @@ class DaddyLiveClient(
     private var lastChannelRefreshMs: Long = 0L
     private val initialLoadGate = CompletableDeferred<Unit>()
 
+    private val mirrorFetcher = MirrorManifestFetcher(
+        scope = refreshScope,
+        mirrorHealth = mirrorHealth,
+        channelMirrorCooldowns = channelMirrorCooldowns,
+        turnstileCooldowns = turnstileCooldowns,
+        fetchFromMirror = { channelId, baseUrl ->
+            if (!isDaddyLiveMirror(baseUrl)) error("Non-DaddyLive mirrors not implemented in MVP: $baseUrl")
+            this.resportzParser.fetchManifest(channelId, baseUrl, embedUrlForChannel(channelId, baseUrl))
+        },
+        onMirrorSuccess = { channelId, baseUrl, manifest, latencyMs -> onMirrorSuccess(channelId, baseUrl, manifest, latencyMs) },
+        onMirrorFailure = { baseUrl -> mirrorLatencyTracker.recordMirrorFailure(baseUrl) },
+        mirrorAttemptTimeoutMs = { mirrorAttemptTimeoutMs() },
+        streamFetchTimeoutMs = { streamFetchTimeoutMs() },
+        log = { Log.i(TAG, it) },
+    )
+
+    private val upstreamMonitor = DaddyLiveUpstreamMonitor(
+        appContext = appContext,
+        scope = refreshScope,
+        mirrorHealth = mirrorHealth,
+        outageBreaker = outageBreaker,
+        candidateMirrors = { candidateMirrorUrls() },
+        fetchMirrorRows = { baseUrl -> catalogStore.fetchRows(baseUrl, isDaddyLiveMirror(baseUrl)) },
+        resolveCanary = { channelId ->
+            resolveStream(channelId, useProxy = true, apiUrl = environment.loopbackBase(), background = true)
+        },
+        recordHealingAction = { recordHealingAction(it) },
+    )
+
     fun channelRevision(): Int = channelRevision
+
+    /** Unknown/malformed ids are rejected (404) before any mirror or hub fetch. */
+    fun acceptsChannelId(channelId: String, allowUnlisted: Boolean = false): Boolean =
+        ChannelIdValidator.isAcceptable(channelId, channelIdSet, allowUnlisted)
+
+    private fun publishChannels(next: List<Channel>) {
+        channels = next
+        channelIdSet = next.mapTo(HashSet(next.size)) { it.id }
+        channelRevision++
+    }
 
     /**
      * Re-apply [EpgChannelMapper] id/name overrides onto the in-memory channel list so
@@ -148,9 +185,8 @@ class DaddyLiveClient(
             channel.copy(tvgId = override)
         }
         if (updated > 0) {
-            channels = next
-            channelRevision += 1
-            saveDiskCache()
+            publishChannels(next)
+            catalogStore.saveDisk(channels, activeBaseUrl)
             Log.i(TAG, "EPG overrides applied to $updated DaddyLive channels")
         }
         return updated
@@ -162,7 +198,11 @@ class DaddyLiveClient(
 
     init {
         // Fast path: serve disk-cached channels before HTTP listen (async load blocked boot for seconds).
-        loadDiskCache()
+        catalogStore.loadDisk()?.let { disk ->
+            if (disk.channels.isNotEmpty()) publishChannels(disk.channels)
+            activeBaseUrl = disk.baseUrl ?: environment.effectiveDlhdBaseUrl()
+            lastChannelRefreshMs = disk.savedAtMs
+        }
         initialLoadGate.complete(Unit)
         refreshScope.launch {
             staleGoodCacheStore.purgeExpired(GatewayConfig.STALE_DISK_TTL_MS)
@@ -194,9 +234,8 @@ class DaddyLiveClient(
             val enricher = catalogLogoEnricher() ?: return CatalogLogoEnricher.Result(0, 0, 0)
             val (enriched, result) = enricher.enrichChannels(channels)
             if (result.assigned > 0) {
-                channels = enriched
-                channelRevision++
-                saveDiskCache()
+                publishChannels(enriched)
+                catalogStore.saveDisk(channels, activeBaseUrl)
             }
             return result
         }
@@ -206,9 +245,8 @@ class DaddyLiveClient(
         val enricher = catalogLogoEnricher() ?: return
         val (enriched, result) = enricher.enrichChannels(channels)
         if (result.assigned > 0) {
-            channels = enriched
-            channelRevision++
-            saveDiskCache()
+            publishChannels(enriched)
+            catalogStore.saveDisk(channels, activeBaseUrl)
         }
     }
 
@@ -251,16 +289,16 @@ class DaddyLiveClient(
         }
     }
 
+    /**
+     * Serial boot warmup: recently-good channels first, then the lite prewarm list, one at a
+     * time with backoff — never a parallel fan-out across mirrors, never during playback.
+     */
     fun schedulePrewarm() {
-        refreshScope.launch {
-            val ids = if (fireLite) {
-                GatewayConfig.PREWARM_CHANNEL_IDS_LITE
-            } else {
-                GatewayConfig.PREWARM_CHANNEL_IDS
-            }
-            val stagger = if (fireLite) StreamZapPrewarm.BOOT_STAGGER_MS else 400L
-            zapPrewarm.warmChannelList(ids, staggerMs = stagger)
-        }
+        val prewarm = if (fireLite) GatewayConfig.PREWARM_CHANNEL_IDS_LITE else GatewayConfig.PREWARM_CHANNEL_IDS
+        val recent = staleGoodCacheStore.recentChannelIds(GatewayConfig.BOOT_WARMUP_MAX_CHANNELS)
+        val known = channelIdSet
+        val ids = (recent + prewarm).distinct().filter { ChannelIdValidator.isAcceptable(it, known) }
+        bootWarmup.start(ids)
     }
 
     suspend fun ensureChannels(force: Boolean = false) {
@@ -275,32 +313,32 @@ class DaddyLiveClient(
             val loaded = loadChannelsFromUpstream()
             if (loaded.isNotEmpty()) {
                 val enricher = catalogLogoEnricher()
-                channels = if (enricher != null) {
-                    enricher.enrichChannels(loaded).first
-                } else {
-                    loaded
-                }
-                channelRevision++
+                publishChannels(if (enricher != null) enricher.enrichChannels(loaded).first else loaded)
                 lastChannelRefreshMs = System.currentTimeMillis()
-                saveDiskCache()
+                catalogStore.saveDisk(channels, activeBaseUrl)
             }
         }
     }
 
+    /**
+     * @param allowUnlisted event `tv|<id>` mirrors may reference ids outside the 24/7 list.
+     * @param background warmup/prewarm resolve — skips neighbor zap-prewarm fan-out.
+     * @throws ChannelNotFoundException before any mirror/hub fetch for unknown ids.
+     */
     suspend fun resolveStream(
         channelId: String,
         useProxy: Boolean = false,
         apiUrl: String = "",
+        allowUnlisted: Boolean = false,
+        background: Boolean = false,
     ): String {
+        ChannelIdValidator.requireAcceptable(channelId, channelIdSet, allowUnlisted)
         val now = System.currentTimeMillis()
         val cacheKey = "$channelId:${if (useProxy) 1 else 0}:$apiUrl"
         cacheMutex.withLock {
             val cached = streamCache[cacheKey]
             if (cached != null) {
-                val ttl = HlsPlaylistKind.cacheTtlMs(
-                    cached.rewrittenPlaylist,
-                    GatewayConfig.STREAM_CACHE_TTL_MS,
-                )
+                val ttl = HlsPlaylistKind.cacheTtlMs(cached.rewrittenPlaylist, GatewayConfig.STREAM_CACHE_TTL_MS)
                 if (now - cached.savedAtMs < ttl) {
                     streamCacheHits++
                     return cached.rewrittenPlaylist
@@ -323,13 +361,17 @@ class DaddyLiveClient(
             return soft
         }
         // Prefer stale-good early when mirrors are already known-dead / cooling (fewer TiviMate spinners).
-        if (isGlobalOutageActive() || likelyUpstreamDegraded()) {
+        if (isGlobalOutageActive() || likelyUpstreamDegraded() || turnstileCooldowns.isCoolingDown(channelId)) {
             serveStaleStreamFromCaches(cacheKey, channelId, now)?.let { return it }
         }
+        if (background && UserStreamActivity.isActive()) throw BackgroundResolveDeferredException(channelId)
         try {
-            return resolveStreamSync(channelId, useProxy, apiUrl, cacheKey)
+            return if (background) {
+                withContext(BackgroundResolve) { resolveStreamSync(channelId, useProxy, apiUrl, cacheKey, true) }
+            } else {
+                resolveStreamSync(channelId, useProxy, apiUrl, cacheKey, false)
+            }
         } catch (exc: TimeoutCancellationException) {
-            // withTimeout throws TimeoutCancellationException (a CancellationException).
             // Prefer last-good playlist over a TiviMate 504 spinner/stuck-frame storm.
             serveStaleStreamFromCaches(cacheKey, channelId, now)?.let { return it }
             throw exc
@@ -359,6 +401,7 @@ class DaddyLiveClient(
         useProxy: Boolean,
         apiUrl: String,
         cacheKey: String,
+        background: Boolean = false,
     ): String {
         val manifest = fetchManifestWithMirrors(channelId)
         val rewritten = M3u8Rewriter.rewrite(
@@ -378,7 +421,7 @@ class DaddyLiveClient(
         staleGoodCacheStore.saveStream(cacheKey, channelId, rewritten)
         lastUpstreamSuccessMs = savedAt
         lastServedFromStaleCache = false
-        if (useProxy && apiUrl.isNotBlank()) {
+        if (!background && useProxy && apiUrl.isNotBlank()) {
             zapPrewarm.onStreamResolved(channelId, rewritten)
         }
         return rewritten
@@ -393,7 +436,7 @@ class DaddyLiveClient(
         if (streamRefreshInFlight.putIfAbsent(cacheKey, true) != null) return
         refreshScope.launch {
             try {
-                resolveStreamSync(channelId, useProxy, apiUrl, cacheKey)
+                resolveStreamSync(channelId, useProxy, apiUrl, cacheKey, background = true)
                 recordHealingAction("soft_refresh_ok $channelId")
             } catch (exc: Exception) {
                 if (exc !is CancellationException) {
@@ -411,10 +454,7 @@ class DaddyLiveClient(
         cacheMutex.withLock {
             val cached = upstreamCache[channelId]
             if (cached != null) {
-                val ttl = HlsPlaylistKind.cacheTtlMs(
-                    cached.manifest.playlistText,
-                    GatewayConfig.UPSTREAM_CACHE_TTL_MS,
-                )
+                val ttl = HlsPlaylistKind.cacheTtlMs(cached.manifest.playlistText, GatewayConfig.UPSTREAM_CACHE_TTL_MS)
                 if (now - cached.savedAtMs < ttl) {
                     return cached.manifest
                 }
@@ -446,6 +486,8 @@ class DaddyLiveClient(
                 }
                 lastUpstreamSuccessMs = savedAt
                 lastServedFromStaleCache = false
+                // A live CDN playlist is proof upstream works — close any lockout for everyone.
+                closeBreakerOnSuccess("master_refresh $channelId")
                 return refreshed
             }
             // Master URL died (403/404/token) — drop body+bind so full resolve can replace it.
@@ -455,15 +497,23 @@ class DaddyLiveClient(
             resportzParser.clearWinningEmbed(channelId)
             recordHealingAction("master_refresh_miss $channelId")
         }
-        if (isGlobalOutageActive()) {
+        // Turnstile cooldown is per channel: other channels keep resolving normally.
+        val turnstileLeft = turnstileCooldowns.remainingMs(channelId)
+        if (turnstileLeft > 0L) {
             serveStaleUpstreamFromCaches(channelId, now)?.let { return it }
+            throw TurnstileHandshakeException("turnstile_cooldown remainingMs=$turnstileLeft")
+        }
+        val admission = outageBreaker.admit()
+        if (admission == GlobalOutageBreaker.Admission.BLOCKED) {
+            serveStaleUpstreamFromCaches(channelId, now)?.let { return it }
+            throw IllegalStateException("upstream_outage")
         }
         // Soft-serve / fail-fast when hub slots or Turnstile WebView are already busy —
-        // do not queue 18s behind a 40–70s poll_timeout.
-        val hubLimit = GatewayConfig.UPSTREAM_FETCH_MAX_CONCURRENT
+        // do not queue behind a long handshake.
         val turnstileBusy = RuntimeTuneRuntime.turnstileLimiter.inFlight > 0
-        if (upstreamFetchSem.inFlight >= hubLimit || turnstileBusy) {
+        if (upstreamFetchSem.inFlight >= GatewayConfig.UPSTREAM_FETCH_MAX_CONCURRENT || turnstileBusy) {
             serveStaleUpstreamFromCaches(channelId, now)?.let {
+                if (admission == GlobalOutageBreaker.Admission.PROBE) outageBreaker.releaseProbe()
                 recordHealingAction(
                     if (turnstileBusy) "soft_serve_turnstile_pending $channelId"
                     else "soft_serve_upstream_busy $channelId",
@@ -476,16 +526,40 @@ class DaddyLiveClient(
             waitMs = GatewayConfig.UPSTREAM_FETCH_WAIT_MS,
         )
         if (!acquired) {
+            if (admission == GlobalOutageBreaker.Admission.PROBE) outageBreaker.releaseProbe()
             serveStaleUpstreamFromCaches(channelId, now)?.let {
                 recordHealingAction("soft_serve_upstream_busy $channelId")
                 return it
             }
             throw IllegalStateException("upstream_busy")
         }
-        val releasedEarly = java.util.concurrent.atomic.AtomicBoolean(false)
+        val releasedEarly = AtomicBoolean(false)
         synchronized(hubSlotReleaseLock) { hubSlotReleaseFlags.addLast(releasedEarly) }
-        return try {
-            fetchManifestWithMirrorsInner(channelId, now)
+        try {
+            val manifest = fetchManifestWithMirrorsInner(channelId, now)
+            if (admission == GlobalOutageBreaker.Admission.PROBE) {
+                closeBreakerOnSuccess("half_open_probe_ok $channelId")
+            }
+            return manifest
+        } catch (exc: MirrorsUnreachableException) {
+            if (admission == GlobalOutageBreaker.Admission.PROBE) {
+                val backoff = outageBreaker.recordProbeFailure()
+                recordHealingAction("half_open_probe_fail $channelId backoffMs=$backoff")
+            } else {
+                // Every mirror's watch page/hub failed for this request — confirm via mirror API.
+                requestMirrorProbe("all_mirrors_unreachable $channelId")
+            }
+            serveStaleUpstreamFromCaches(channelId, System.currentTimeMillis())?.let { return it }
+            throw exc
+        } catch (exc: Exception) {
+            // Turnstile / channel-specific / busy: no verdict about mirrors — no strike.
+            if (admission == GlobalOutageBreaker.Admission.PROBE) outageBreaker.releaseProbe()
+            if (exc is TurnstileHandshakeException) {
+                serveStaleUpstreamFromCaches(channelId, System.currentTimeMillis())?.let { return it }
+                // Uniform 504 class for the channel; the reason stays in the message.
+                throw TurnstileHandshakeException("turnstile_cooldown reason=${exc.message}")
+            }
+            throw exc
         } finally {
             synchronized(hubSlotReleaseLock) { hubSlotReleaseFlags.remove(releasedEarly) }
             if (!releasedEarly.get()) {
@@ -504,199 +578,38 @@ class DaddyLiveClient(
         }
     }
 
-    private suspend fun fetchManifestWithMirrorsInner(
-        channelId: String,
-        startedAtMs: Long,
-    ): UpstreamManifest {
-        val mirrors = orderedMirrorUrls()
-        if (
-            GatewayConfig.HEDGED_MIRROR_RACE_ENABLED &&
-            !isGlobalOutageActive() &&
-            mirrors.size >= 2
-        ) {
-            val hedged = tryHedgedMirrorRace(channelId, mirrors.take(2), startedAtMs)
-            if (hedged != null) {
-                return hedged
-            }
-            // Hedged race missed — prefer stale-good over a long serial walk when LTE is wedged.
-            serveStaleUpstreamFromCaches(channelId, System.currentTimeMillis())?.let { return it }
-        }
-        return fetchManifestSerial(channelId, mirrors, startedAtMs)
-    }
-
-    private suspend fun tryHedgedMirrorRace(
-        channelId: String,
-        mirrors: List<String>,
-        startedAtMs: Long,
-    ): UpstreamManifest? = coroutineScope {
-        val elapsed = System.currentTimeMillis() - startedAtMs
-        val remaining = streamFetchTimeoutMs() - elapsed
-        val raceBudget = minOf(
-            GatewayConfig.HEDGED_MIRROR_RACE_TIMEOUT_MS,
-            remaining,
-            mirrorAttemptTimeoutMs(),
-        )
-        if (raceBudget <= 500L) return@coroutineScope null
-
-        val eligible = mirrors.filter {
-            !isMirrorBlocked(it) &&
-                !isMirrorDead(it) &&
-                !isMirrorCoolingDown(it) &&
-                !channelMirrorCooldowns.isCoolingDown(channelId, it)
-        }
-        // Need two live mirrors; never hedge against DNS-dead / blocked hosts.
-        if (eligible.size < 2) return@coroutineScope null
-
-        val winner = CompletableDeferred<UpstreamManifest>()
-        val jobs = eligible.take(2).map { baseUrl ->
-            async {
-                val mirrorKey = baseUrl.trimEnd('/')
-                val attemptStarted = System.nanoTime()
-                try {
-                    val manifest = withTimeout(raceBudget) {
-                        if (isDaddyLiveMirror(baseUrl)) {
-                            resportzParser.fetchManifest(
-                                channelId,
-                                baseUrl,
-                                embedUrlForChannel(channelId, baseUrl),
-                            )
-                        } else {
-                            error("Non-DaddyLive mirrors not implemented in MVP: $baseUrl")
-                        }
-                    }
-                    val latencyMs = (System.nanoTime() - attemptStarted) / 1_000_000L
-                    mirrorLatencyTracker.recordMirrorSuccess(baseUrl, latencyMs)
-                    markMirrorAlive(baseUrl)
-                    channelMirrorCooldowns.clear(channelId, baseUrl)
-                    activeBaseUrl = baseUrl
-                    clearGlobalOutageIfOpen()
-                    val savedAt = System.currentTimeMillis()
-                    cacheMutex.withLock {
-                        upstreamCache[channelId] = CachedUpstream(savedAt, manifest)
-                    }
-                    staleGoodCacheStore.saveUpstream(channelId, manifest)
-                    lastUpstreamSuccessMs = savedAt
-                    if (!winner.isCompleted) {
-                        winner.complete(manifest)
-                    }
-                    manifest
-                } catch (exc: TimeoutCancellationException) {
-                    mirrorLatencyTracker.recordMirrorFailure(baseUrl)
-                    Log.d(TAG, "Hedged mirror timeout for $channelId on $mirrorKey")
-                    null
-                } catch (exc: CancellationException) {
-                    throw exc
-                } catch (exc: Exception) {
-                    mirrorLatencyTracker.recordMirrorFailure(baseUrl)
-                    if (DaddyLiveErrorClassifier.isChannelSpecificError(exc)) {
-                        channelMirrorCooldowns.recordFailure(channelId, baseUrl)
-                    } else if (
-                        DaddyLiveErrorClassifier.isConnectivityFailure(exc) ||
-                        DaddyLiveErrorClassifier.shouldMarkMirrorDead(exc)
-                    ) {
-                        markMirrorFailure(baseUrl)
-                    }
-                    Log.d(TAG, "Hedged mirror failed for $channelId on $mirrorKey: ${exc.message}")
-                    null
-                }
-            }
-        }
-        val result = withTimeoutOrNull(raceBudget) {
-            runCatching { winner.await() }.getOrNull()
-        }
-        jobs.forEach { it.cancel() }
-        result
-    }
-
-    private suspend fun fetchManifestSerial(
-        channelId: String,
-        mirrors: List<String>,
-        startedAtMs: Long,
-    ): UpstreamManifest {
-        var lastError: Exception? = null
-        val resportzTimedOut = mutableSetOf<String>()
-        var attemptedMirrors = 0
-        var connectivityFailures = 0
-        for (baseUrl in mirrors) {
-            if (isMirrorDead(baseUrl) || isMirrorCoolingDown(baseUrl) ||
-                channelMirrorCooldowns.isCoolingDown(channelId, baseUrl)
-            ) {
-                continue
-            }
-            attemptedMirrors++
-            val mirrorKey = baseUrl.trimEnd('/')
-            if (isDaddyLiveMirror(baseUrl) && mirrorKey in resportzTimedOut) {
-                continue
-            }
+    private suspend fun fetchManifestWithMirrorsInner(channelId: String, startedAtMs: Long): UpstreamManifest {
+        val mirrors = candidateMirrorUrls()
+        if (GatewayConfig.HEDGED_MIRROR_RACE_ENABLED && !isGlobalOutageActive() && mirrors.size >= 2) {
             val elapsed = System.currentTimeMillis() - startedAtMs
-            val remaining = streamFetchTimeoutMs() - elapsed
-            if (remaining <= 500L) {
-                break
-            }
-            val attemptBudget = minOf(mirrorAttemptTimeoutMs(), remaining)
-            val attemptStarted = System.nanoTime()
-            try {
-                val manifest = withTimeout(attemptBudget) {
-                    if (isDaddyLiveMirror(baseUrl)) {
-                        resportzParser.fetchManifest(
-                            channelId,
-                            baseUrl,
-                            embedUrlForChannel(channelId, baseUrl),
-                        )
-                    } else {
-                        error("Non-DaddyLive mirrors not implemented in MVP: $baseUrl")
-                    }
-                }
-                val latencyMs = (System.nanoTime() - attemptStarted) / 1_000_000L
-                mirrorLatencyTracker.recordMirrorSuccess(baseUrl, latencyMs)
-                markMirrorAlive(baseUrl)
-                channelMirrorCooldowns.clear(channelId, baseUrl)
-                activeBaseUrl = baseUrl
-                clearGlobalOutageIfOpen()
-                val savedAt = System.currentTimeMillis()
-                cacheMutex.withLock {
-                    upstreamCache[channelId] = CachedUpstream(savedAt, manifest)
-                }
-                staleGoodCacheStore.saveUpstream(channelId, manifest)
-                lastUpstreamSuccessMs = savedAt
-                return manifest
-            } catch (exc: TimeoutCancellationException) {
-                // Must precede CancellationException — TimeoutCancellationException IS one,
-                // and rethrowing aborted the mirror walk before stale-good (FUSA 504 storms).
-                lastError = exc
-                mirrorLatencyTracker.recordMirrorFailure(baseUrl)
-                if (isDaddyLiveMirror(baseUrl)) {
-                    resportzTimedOut += mirrorKey
-                }
-                connectivityFailures++
-                markMirrorFailure(baseUrl)
-                Log.d(TAG, "Mirror timeout for $channelId on $baseUrl (${attemptBudget}ms)")
-            } catch (exc: CancellationException) {
-                throw exc
-            } catch (exc: Exception) {
-                lastError = exc
-                if (DaddyLiveErrorClassifier.isChannelSpecificError(exc)) {
-                    channelMirrorCooldowns.recordFailure(channelId, baseUrl)
-                    Log.d(TAG, "Channel-specific failure for $channelId: ${exc.message}")
-                    continue
-                }
-                if (
-                    DaddyLiveErrorClassifier.isConnectivityFailure(exc) ||
-                    DaddyLiveErrorClassifier.shouldMarkMirrorDead(exc)
-                ) {
-                    mirrorLatencyTracker.recordMirrorFailure(baseUrl)
-                    connectivityFailures++
-                    markMirrorFailure(baseUrl)
-                    Log.d(TAG, "Mirror failed for $channelId on $baseUrl: ${exc.message}")
-                    continue
-                }
-                Log.d(TAG, "Non-mirror failure for $channelId on $baseUrl: ${exc.message}")
-            }
+            val budget = minOf(
+                GatewayConfig.HEDGED_MIRROR_RACE_TIMEOUT_MS,
+                streamFetchTimeoutMs() - elapsed,
+                mirrorAttemptTimeoutMs(),
+            )
+            mirrorFetcher.tryHedgedRace(channelId, mirrors, budget)?.let { return it }
         }
-        serveStaleUpstreamFromCaches(channelId, System.currentTimeMillis())?.let { return it }
-        throw lastError ?: IllegalStateException(
-            if (isGlobalOutageActive()) "upstream_outage" else "No mirrors available for channel $channelId",
-        )
+        return mirrorFetcher.fetchSerial(channelId, mirrors, startedAtMs)
+    }
+
+    private suspend fun onMirrorSuccess(
+        channelId: String,
+        baseUrl: String,
+        manifest: UpstreamManifest,
+        latencyMs: Long,
+    ) {
+        mirrorLatencyTracker.recordMirrorSuccess(baseUrl, latencyMs)
+        mirrorHealth.markAlive(baseUrl)
+        channelMirrorCooldowns.clear(channelId, baseUrl)
+        turnstileCooldowns.clear(channelId)
+        activeBaseUrl = baseUrl
+        closeBreakerOnSuccess("stream_ok $channelId")
+        val savedAt = System.currentTimeMillis()
+        cacheMutex.withLock {
+            upstreamCache[channelId] = CachedUpstream(savedAt, manifest)
+        }
+        staleGoodCacheStore.saveUpstream(channelId, manifest)
+        lastUpstreamSuccessMs = savedAt
     }
 
     private suspend fun serveStaleStreamFromCaches(
@@ -717,8 +630,7 @@ class DaddyLiveClient(
         if (disk != null) {
             lastServedFromStaleCache = true
             cacheMutex.withLock {
-                val entry = CachedManifest(disk.savedAtMs, disk.playlist)
-                staleStreamCache[cacheKey] = entry
+                staleStreamCache[cacheKey] = CachedManifest(disk.savedAtMs, disk.playlist)
             }
             Log.w(TAG, "cache-serve disk channel=$channelId ageMs=${now - disk.savedAtMs}")
             recordHealingAction("stale_disk_serve stream $channelId")
@@ -751,18 +663,10 @@ class DaddyLiveClient(
     }
 
     private fun staleStreamTtlMs(): Long =
-        if (isGlobalOutageActive()) {
-            GatewayConfig.OUTAGE_STALE_GRACE_TTL_MS
-        } else {
-            GatewayConfig.STALE_STREAM_TTL_MS
-        }
+        if (isGlobalOutageActive()) GatewayConfig.OUTAGE_STALE_GRACE_TTL_MS else GatewayConfig.STALE_STREAM_TTL_MS
 
     private fun upstreamStaleTtlMs(): Long =
-        if (isGlobalOutageActive()) {
-            GatewayConfig.OUTAGE_STALE_GRACE_TTL_MS
-        } else {
-            GatewayConfig.UPSTREAM_STALE_TTL_MS
-        }
+        if (isGlobalOutageActive()) GatewayConfig.OUTAGE_STALE_GRACE_TTL_MS else GatewayConfig.UPSTREAM_STALE_TTL_MS
 
     private fun mirrorAttemptTimeoutMs(): Long =
         if (isGlobalOutageActive()) {
@@ -774,29 +678,13 @@ class DaddyLiveClient(
     private suspend fun loadChannelsFromUpstream(): List<Channel> {
         var lastError: Exception? = null
         for (baseUrl in orderedMirrorUrls()) {
-            if (isMirrorDead(baseUrl)) continue
+            if (mirrorHealth.isDead(baseUrl)) continue
             try {
-                val rows = fetchChannelRows(baseUrl)
-                if (rows.isEmpty()) continue
-                markMirrorAlive(baseUrl)
+                val loaded = catalogStore.fetchChannels(baseUrl, isDaddyLiveMirror(baseUrl))
+                if (loaded.isEmpty()) continue
+                mirrorHealth.markAlive(baseUrl)
                 activeBaseUrl = baseUrl
-                return rows.mapNotNull { row ->
-                    val id = row.resolvedChannelId()
-                    if (id.isBlank() || row.channelName.isBlank()) {
-                        return@mapNotNull null
-                    }
-                    row.resolvedEmbedUrl()?.let { url ->
-                        synchronized(healingLock) {
-                            channelEmbedUrls[id] = url
-                        }
-                    }
-                    channelFromRow(
-                        id,
-                        row.channelName,
-                        cachedEmbedUrl = row.resolvedEmbedUrl(),
-                        fastPath = true,
-                    )
-                }.sortedWith(GroupTitleResolver.channelComparator())
+                return loaded
             } catch (exc: Exception) {
                 lastError = exc
                 Log.d(TAG, "Channel list failed on $baseUrl: ${exc.message}")
@@ -808,29 +696,7 @@ class DaddyLiveClient(
         throw lastError ?: IllegalStateException("Failed to load channels")
     }
 
-    private suspend fun fetchChannelRows(baseUrl: String): List<UpstreamChannelRow> =
-        withContext(Dispatchers.IO) {
-            if (!isDaddyLiveMirror(baseUrl)) {
-                return@withContext emptyList()
-            }
-            val request = Request.Builder()
-                .url("${baseUrl.trimEnd('/')}/api/channels")
-                .header("User-Agent", GatewayConfig.USER_AGENT)
-                .header("Referer", "${baseUrl.trimEnd('/')}/")
-                .get()
-                .build()
-            try {
-                val body = client.getText(request)
-                json.decodeFromString<List<UpstreamChannelRow>>(body)
-            } catch (exc: HttpStatusException) {
-                if (exc.code != 404 && exc.code != 410) throw exc
-                val directory = request.newBuilder().url("${baseUrl.trimEnd('/')}/24-7-channels.php").build()
-                DaddyLiveCatalogParser.parse(client.getText(directory), baseUrl).also {
-                    check(it.isNotEmpty()) { "Public channel directory contained no channel rows" }
-                }
-            }
-        }
-
+    /** Healthy-first mirror order (dead/cooling excluded). */
     private fun orderedMirrorUrls(): List<String> =
         MirrorLatencyTracker.orderedMirrorUrls(
             activeBaseUrl = activeBaseUrl,
@@ -838,10 +704,18 @@ class DaddyLiveClient(
             configuredMirrors = environment.effectiveMirrorUrls(),
             mirrorLatencyMs = mirrorLatencyTracker::mirrorLatencyMs,
             isExcluded = { baseUrl ->
-                isMirrorBlocked(baseUrl) ||
-                    isMirrorDead(baseUrl) ||
-                    isMirrorCoolingDown(baseUrl)
+                isMirrorBlocked(baseUrl) || mirrorHealth.isDead(baseUrl) || mirrorHealth.isCoolingDown(baseUrl)
             },
+        )
+
+    /** Every non-blocked mirror; the fetcher applies health filters and half-open fallback. */
+    private fun candidateMirrorUrls(): List<String> =
+        MirrorLatencyTracker.orderedMirrorUrls(
+            activeBaseUrl = activeBaseUrl,
+            dlhdBaseUrl = environment.effectiveDlhdBaseUrl(),
+            configuredMirrors = environment.effectiveMirrorUrls(),
+            mirrorLatencyMs = mirrorLatencyTracker::mirrorLatencyMs,
+            isExcluded = { baseUrl -> isMirrorBlocked(baseUrl) },
         )
 
     private fun isMirrorBlocked(baseUrl: String): Boolean {
@@ -865,7 +739,7 @@ class DaddyLiveClient(
     }
 
     private fun embedUrlForChannel(channelId: String, mirrorBase: String): String? {
-        val stored = synchronized(healingLock) { channelEmbedUrls[channelId] }
+        val stored = catalogStore.embedUrlFor(channelId)
         return when {
             !stored.isNullOrBlank() -> DlhdEmbedUrl.mirrorEmbedUrl(stored, mirrorBase)
             channelId.isNotBlank() -> DlhdEmbedUrl.embedUrlForMirror(mirrorBase, channelId)
@@ -880,11 +754,7 @@ class DaddyLiveClient(
 
     fun noteStreamSuccess(channelId: String) {
         lastServedFromStaleCache = false
-        if (breakerHalfOpen || isGlobalOutageActive()) {
-            clearGlobalOutageIfOpen()
-            breakerHalfOpen = false
-            recordHealingAction("breaker_closed channel=$channelId")
-        }
+        closeBreakerOnSuccess("stream_served $channelId")
         synchronized(healingLock) {
             streamFailures.remove(channelId)
             invalidateCooldownUntilMs.remove(channelId)
@@ -892,6 +762,7 @@ class DaddyLiveClient(
     }
 
     fun noteStreamFailure(channelId: String, exc: Exception) {
+        if (exc is ChannelNotFoundException) return
         val decision = StreamHealingPolicy.decide(exc)
         errorClassCounts.merge(decision.errorClass.name, 1L) { a, b -> a + b }
         recordHealingAction("classify ${decision.errorClass} channel=$channelId")
@@ -902,25 +773,16 @@ class DaddyLiveClient(
             decision.errorClass == DaddyLiveErrorClass.OUTAGE ||
             decision.errorClass == DaddyLiveErrorClass.MIRROR_DEAD
         ) {
-            refreshScope.launch {
-                StreamHealingPolicy.apply(channelId, decision, healingHooks())
-            }
-            if (!DaddyLiveErrorClassifier.isChannelSpecificStreamFailure(exc)) {
-                Log.d(TAG, "Skipping cache invalidate for ${decision.errorClass} channel=$channelId: ${exc.message}")
-            }
+            refreshScope.launch { StreamHealingPolicy.apply(channelId, decision, healingHooks) }
             return
         }
         if (!DaddyLiveErrorClassifier.isChannelSpecificStreamFailure(exc)) {
             Log.d(TAG, "Skipping cache invalidate for global/mirror failure channel=$channelId: ${exc.message}")
-            refreshScope.launch {
-                StreamHealingPolicy.apply(channelId, decision, healingHooks())
-            }
+            refreshScope.launch { StreamHealingPolicy.apply(channelId, decision, healingHooks) }
             return
         }
         val now = System.currentTimeMillis()
-        val inCooldown = synchronized(healingLock) {
-            now < (invalidateCooldownUntilMs[channelId] ?: 0L)
-        }
+        val inCooldown = synchronized(healingLock) { now < (invalidateCooldownUntilMs[channelId] ?: 0L) }
         if (inCooldown) {
             Log.d(TAG, "Skipping invalidate during cooldown channel=$channelId")
             return
@@ -932,7 +794,7 @@ class DaddyLiveClient(
         }
         Log.d(TAG, "Stream failure channel=$channelId class=${decision.errorClass} count=$count: ${exc.message}")
         refreshScope.launch {
-            StreamHealingPolicy.apply(channelId, decision, healingHooks())
+            StreamHealingPolicy.apply(channelId, decision, healingHooks)
             if (count >= GatewayConfig.STREAM_FAILURE_INVALIDATE_THRESHOLD) {
                 invalidateChannelCaches(channelId, exc)
                 recordHealingAction("invalidate_channel $channelId failures=$count")
@@ -943,69 +805,27 @@ class DaddyLiveClient(
         }
     }
 
-    private fun healingHooks(): StreamHealingPolicy.Hooks = object : StreamHealingPolicy.Hooks {
-        override fun noteBackoff(channelId: String, klass: DaddyLiveErrorClass) {
-            // Semaphore wait + Retry-After headers already back off TiviMate; just log.
-            Log.d(TAG, "backoff class=$klass channel=$channelId")
-        }
-
-        override suspend fun preferStale(channelId: String): Boolean {
-            // Soft-serve happens inside resolve paths; flag helps /health + watchdog.
-            val hasMemory = upstreamCache.containsKey(channelId)
-            val hasDisk = staleGoodCacheStore.loadUpstream(
-                channelId,
-                GatewayConfig.STALE_DISK_TTL_MS,
-            ) != null
-            if (hasMemory || hasDisk) {
-                lastServedFromStaleCache = true
-            }
-            return true
-        }
-
-        override suspend fun refreshTurnstile(channelId: String): Boolean {
-            resportzParser.clearAuthCaches("token403:$channelId")
-            recordHealingAction("refresh_turnstile channel=$channelId")
-            return true
-        }
-
-        override suspend fun rotateMirror(channelId: String, klass: DaddyLiveErrorClass): Boolean {
-            // Mirror cooldown already applied in fetch paths; nudge relay refresh on hard death.
-            if (klass == DaddyLiveErrorClass.MIRROR_DEAD) {
-                requestDomainRelayRefreshOnOutage()
-            }
-            return true
-        }
-
-        override suspend fun invalidateChannel(channelId: String): Boolean {
-            invalidateChannelCaches(channelId)
-            return true
-        }
-
-        override suspend fun refreshDomainRelay(): Boolean {
-            requestDomainRelayRefreshOnOutage()
-            return true
-        }
-
-        override suspend fun escalateOutage(klass: DaddyLiveErrorClass): Boolean {
-            if (!isGlobalOutageActive()) {
-                openGlobalOutage("classified_$klass")
-            }
-            return true
-        }
-    }
+    private val healingHooks: StreamHealingPolicy.Hooks = DaddyLiveHealingHooks(
+        hasStaleFor = { id ->
+            upstreamCache.containsKey(id) ||
+                staleGoodCacheStore.loadUpstream(id, GatewayConfig.STALE_DISK_TTL_MS) != null
+        },
+        markServedStale = { lastServedFromStaleCache = true },
+        clearAuthCaches = { reason -> this.resportzParser.clearAuthCaches(reason) },
+        invalidateChannel = { id -> invalidateChannelCaches(id) },
+        requestDomainRelayRefresh = { requestDomainRelayRefresh() },
+        requestMirrorProbe = { reason -> requestMirrorProbe(reason) },
+        recordHealingAction = { recordHealingAction(it) },
+    )
 
     fun recordHealingAction(action: String) {
         synchronized(healingLock) {
-            recordHealingActionLocked(action)
-        }
-    }
-
-    private fun recordHealingActionLocked(action: String) {
-        val entry = "${System.currentTimeMillis()}:$action"
-        lastHealingAction = action
-        healingLog.addLast(entry)
-        while (healingLog.size > GatewayConfig.HEALING_LOG_MAX) {
-            healingLog.removeFirst()
+            val entry = "${System.currentTimeMillis()}:$action"
+            lastHealingAction = action
+            healingLog.addLast(entry)
+            while (healingLog.size > GatewayConfig.HEALING_LOG_MAX) {
+                healingLog.removeFirst()
+            }
         }
         Log.i(TAG, "Healing: $action")
     }
@@ -1015,7 +835,7 @@ class DaddyLiveClient(
             lastAction = lastHealingAction,
             recentActions = healingLog.toList(),
             streamFailureCount = streamFailures.size,
-            deadMirrorCount = deadMirrors.size,
+            deadMirrorCount = mirrorHealth.deadCount(),
             streamCacheSize = streamCache.size,
             upstreamCacheSize = upstreamCache.size,
             staleDiskEntries = staleGoodCacheStore.entryCount(),
@@ -1024,13 +844,15 @@ class DaddyLiveClient(
             breakerOpen = isGlobalOutageActive(),
             breakerState = breakerState(),
             breakerRemainingMs = outageRemainingMs(),
-            outageOpenCount = consecutiveOutageOpens,
+            outageOpenCount = outageBreaker.openCount(),
             lastUpstreamSuccessMs = lastUpstreamSuccessMs.takeIf { it > 0L },
-            canary = lastCanarySnapshot,
+            canary = upstreamMonitor.lastCanarySnapshot,
             errorClasses = errorClassCounts.toMap(),
-            lastMaintenanceMs = lastMaintenanceMs.takeIf { it > 0L },
+            lastMaintenanceMs = upstreamMonitor.lastMaintenanceMs.takeIf { it > 0L },
             upstreamInFlight = upstreamFetchSem.inFlight,
             turnstileInFlight = RuntimeTuneRuntime.turnstileLimiter.inFlight,
+            turnstileCooldownChannels = turnstileCooldowns.activeCount(),
+            bootWarmup = bootWarmup.lastSummary,
         )
     }
 
@@ -1041,90 +863,23 @@ class DaddyLiveClient(
     fun shouldDeferCanaryProbes(): Boolean =
         upstreamFetchSem.inFlight > 0 || RuntimeTuneRuntime.turnstileLimiter.inFlight > 0
 
-    fun breakerState(): String = when {
-        !isGlobalOutageActive() && !breakerHalfOpen -> "closed"
-        breakerHalfOpen -> "half_open"
-        else -> "open"
-    }
+    fun breakerState(): String = outageBreaker.stateLabel()
 
-    /**
-     * Periodic maintenance: domain-relay refresh + runtime-tune pull + auth-cache hygiene.
-     * Invoked by [com.thothassistant.stepdaddy.gateway.StreamHealthWatchdog].
-     */
-    suspend fun runMaintenanceTick(force: Boolean = false) {
-        val now = System.currentTimeMillis()
-        if (!force && lastMaintenanceMs > 0L &&
-            now - lastMaintenanceMs < GatewayConfig.WATCHDOG_INTERVAL_MS
-        ) {
-            return
-        }
-        lastMaintenanceMs = now
-        val app = appContext as? com.thothassistant.stepdaddy.gateway.GatewayApp
-        if (app != null) {
-            runCatching { app.domainRelayManager.refreshOnOutage() }
-                .onSuccess { recordHealingAction("maintenance_domain_relay") }
-            runCatching { app.runtimeTuneManager.refresh(reason = "watchdog") }
-                .onSuccess { recordHealingAction("maintenance_runtime_tune") }
-        }
-        // Enter half-open near end of outage backoff so canaries can recover the breaker.
-        if (isGlobalOutageActive() && outageRemainingMs() <= GatewayConfig.OUTAGE_BREAKER_BASE_MS) {
-            breakerHalfOpen = true
-            recordHealingAction("breaker_half_open remainingMs=${outageRemainingMs()}")
-        }
-        recordHealingAction("maintenance_tick")
-    }
+    /** Periodic maintenance (watchdog cadence): domain-relay + runtime-tune pull. */
+    suspend fun runMaintenanceTick(force: Boolean = false) = upstreamMonitor.runMaintenanceTick(force)
 
-    suspend fun runCanaryProbes(apiUrl: String): CanarySnapshot {
-        val now = System.currentTimeMillis()
-        var goodOk = 0
-        for (channelId in GatewayConfig.CANARY_GOOD_CHANNEL_IDS) {
-            val ok = runCatching {
-                withTimeout(GatewayConfig.OUTAGE_PROBE_TIMEOUT_MS) {
-                    resolveStream(channelId, useProxy = true, apiUrl = apiUrl)
-                }
-            }.isSuccess
-            if (ok) goodOk++
-        }
-        var badExpectedFail = 0
-        for (channelId in GatewayConfig.CANARY_BAD_CHANNEL_IDS) {
-            val failed = runCatching {
-                withTimeout(GatewayConfig.OUTAGE_PROBE_TIMEOUT_MS) {
-                    resolveStream(channelId, useProxy = true, apiUrl = apiUrl)
-                }
-            }.isFailure
-            if (failed) badExpectedFail++
-        }
-        val snapshot = CanarySnapshot(
-            goodOk = goodOk,
-            goodTotal = GatewayConfig.CANARY_GOOD_CHANNEL_IDS.size,
-            badExpectedFail = badExpectedFail,
-            badTotal = GatewayConfig.CANARY_BAD_CHANNEL_IDS.size,
-            lastProbeMs = now,
-        )
-        lastCanarySnapshot = snapshot
-        recordHealingAction(
-            "canary_probe good=$goodOk/${snapshot.goodTotal} bad_fail=$badExpectedFail/${snapshot.badTotal}",
-        )
-        if (goodOk > 0 && isGlobalOutageActive()) {
-            clearGlobalOutageIfOpen()
-        }
-        return snapshot
-    }
+    suspend fun runCanaryProbes(apiUrl: String): CanarySnapshot = upstreamMonitor.runCanaryProbes()
 
     suspend fun invalidateChannelCaches(channelId: String, reason: Exception? = null) {
         cacheMutex.withLock {
-            invalidateChannelCachesLocked(channelId, reason)
-        }
-    }
-
-    private fun invalidateChannelCachesLocked(channelId: String, reason: Exception? = null) {
-        streamCache.keys.filter { it.startsWith("$channelId:") }.forEach { streamCache.remove(it) }
-        if (DaddyLiveErrorClassifier.shouldPurgeUpstreamCache(reason)) {
-            staleStreamCache.keys.filter { it.startsWith("$channelId:") }.forEach { staleStreamCache.remove(it) }
-            upstreamCache.remove(channelId)
-            resportzParser.clearWinningEmbed(channelId)
-        } else {
-            Log.d(TAG, "Keeping stale upstream cache for $channelId (${reason?.message})")
+            streamCache.keys.filter { it.startsWith("$channelId:") }.forEach { streamCache.remove(it) }
+            if (DaddyLiveErrorClassifier.shouldPurgeUpstreamCache(reason)) {
+                staleStreamCache.keys.filter { it.startsWith("$channelId:") }.forEach { staleStreamCache.remove(it) }
+                upstreamCache.remove(channelId)
+                resportzParser.clearWinningEmbed(channelId)
+            } else {
+                Log.d(TAG, "Keeping stale upstream cache for $channelId (${reason?.message})")
+            }
         }
         synchronized(healingLock) {
             streamFailures.remove(channelId)
@@ -1135,16 +890,8 @@ class DaddyLiveClient(
     suspend fun invalidateStaleCaches() {
         cacheMutex.withLock {
             val now = System.currentTimeMillis()
-            val staleTtl = if (isGlobalOutageActive()) {
-                GatewayConfig.OUTAGE_STALE_GRACE_TTL_MS
-            } else {
-                GatewayConfig.STALE_STREAM_TTL_MS
-            }
-            val upstreamStaleTtl = if (isGlobalOutageActive()) {
-                GatewayConfig.OUTAGE_STALE_GRACE_TTL_MS
-            } else {
-                GatewayConfig.UPSTREAM_STALE_TTL_MS
-            }
+            val staleTtl = staleStreamTtlMs()
+            val upstreamStaleTtl = upstreamStaleTtlMs()
             streamCache.entries.removeIf { now - it.value.savedAtMs > GatewayConfig.STREAM_CACHE_TTL_MS }
             staleStreamCache.entries.removeIf { now - it.value.savedAtMs > staleTtl }
             upstreamCache.entries.removeIf { now - it.value.savedAtMs > upstreamStaleTtl }
@@ -1162,9 +909,7 @@ class DaddyLiveClient(
         cacheMutex.withLock {
             streamCache.clear()
             // Force body re-fetch on next resolve while preserving boundAtMs / masterUrl.
-            upstreamCache.replaceAll { _, entry ->
-                entry.copy(savedAtMs = 0L)
-            }
+            upstreamCache.replaceAll { _, entry -> entry.copy(savedAtMs = 0L) }
         }
         recordHealingAction("purge_fresh_stream_caches")
     }
@@ -1181,217 +926,34 @@ class DaddyLiveClient(
         recordHealingAction("purge_playlist_caches $reason")
     }
 
-    suspend fun probeMirrors(): Boolean {
-        val probeTimeout = if (isGlobalOutageActive()) {
-            GatewayConfig.OUTAGE_PROBE_TIMEOUT_MS
-        } else {
-            GatewayConfig.MIRROR_ATTEMPT_TIMEOUT_MS
-        }
-        if (isGlobalOutageActive()) {
-            Log.i(TAG, "upstream-outage mode active; running fast mirror probe (${probeTimeout}ms)")
-        }
-        for (baseUrl in orderedMirrorUrls()) {
-            if (isMirrorDead(baseUrl) || isMirrorCoolingDown(baseUrl)) continue
-            try {
-                val rows = withTimeout(probeTimeout) {
-                    fetchChannelRows(baseUrl)
-                }
-                if (rows.isNotEmpty()) {
-                    markMirrorAlive(baseUrl)
-                    clearGlobalOutageIfOpen()
-                    return true
-                }
-            } catch (exc: Exception) {
-                markMirrorFailure(baseUrl)
-                Log.d(TAG, "Mirror probe failed on $baseUrl: ${exc.message}")
-            }
-        }
-        if (!isGlobalOutageActive()) {
-            openGlobalOutage("mirror_probe_all_failed")
-        }
-        return false
-    }
+    /** Mirror API probe — the only path that may arm the global lockout. */
+    suspend fun probeMirrors(): Boolean = upstreamMonitor.probeMirrors()
 
-    private fun isMirrorDead(baseUrl: String): Boolean {
-        val key = baseUrl.trimEnd('/')
-        val failedAt = deadMirrors[key] ?: return false
-        if (System.currentTimeMillis() - failedAt > GatewayConfig.DEAD_MIRROR_TTL_MS) {
-            deadMirrors.remove(key)
-            return false
-        }
-        return true
-    }
+    private fun requestMirrorProbe(reason: String) = upstreamMonitor.requestMirrorProbe(reason)
 
-    private fun markMirrorDead(baseUrl: String) {
-        val key = baseUrl.trimEnd('/')
-        deadMirrors[key] = System.currentTimeMillis()
-        mirrorFailureCounts[key] = GatewayConfig.WATCHDOG_RESTART_THRESHOLD
-        mirrorRetryAfterMs[key] = System.currentTimeMillis() + GatewayConfig.MIRROR_FAILURE_BACKOFF_MAX_MS
-    }
+    private fun requestDomainRelayRefresh() = upstreamMonitor.requestDomainRelayRefresh()
 
-    private fun markMirrorAlive(baseUrl: String) {
-        val key = baseUrl.trimEnd('/')
-        deadMirrors.remove(key)
-        mirrorFailureCounts.remove(key)
-        mirrorRetryAfterMs.remove(key)
-    }
+    private fun closeBreakerOnSuccess(reason: String) = upstreamMonitor.closeOnSuccess(reason)
 
-    private fun markMirrorFailure(baseUrl: String) {
-        val key = baseUrl.trimEnd('/')
-        val now = System.currentTimeMillis()
-        val nextCount = (mirrorFailureCounts[key] ?: 0) + 1
-        mirrorFailureCounts[key] = nextCount
-        val backoff = min(
-            GatewayConfig.MIRROR_FAILURE_BACKOFF_BASE_MS * (1L shl min(nextCount - 1, 4)),
-            GatewayConfig.MIRROR_FAILURE_BACKOFF_MAX_MS,
-        )
-        mirrorRetryAfterMs[key] = now + backoff
-        if (backoff >= GatewayConfig.DEAD_MIRROR_TTL_MS) {
-            deadMirrors[key] = now
-        }
-        Log.i(TAG, "breaker-open mirror=$key backoffMs=$backoff failures=$nextCount")
-    }
-
-    private fun isMirrorCoolingDown(baseUrl: String): Boolean {
-        val key = baseUrl.trimEnd('/')
-        val retryAt = mirrorRetryAfterMs[key] ?: return false
-        return System.currentTimeMillis() < retryAt
-    }
-
-    private fun openGlobalOutage(reason: String) {
-        consecutiveOutageOpens++
-        breakerHalfOpen = false
-        val backoff = min(
-            GatewayConfig.OUTAGE_BREAKER_BASE_MS * (1L shl min(consecutiveOutageOpens - 1, 4)),
-            GatewayConfig.OUTAGE_BREAKER_MAX_MS,
-        )
-        outageModeUntilMs = System.currentTimeMillis() + backoff
-        recordHealingAction("upstream_outage_open $reason backoffMs=$backoff opens=$consecutiveOutageOpens")
-        requestDomainRelayRefreshOnOutage()
-    }
-
-    private fun requestDomainRelayRefreshOnOutage() {
-        val app = appContext as? com.thothassistant.stepdaddy.gateway.GatewayApp ?: return
-        refreshScope.launch {
-            runCatching { app.domainRelayManager.refreshOnOutage() }
-        }
-    }
-
-    private fun clearGlobalOutageIfOpen() {
-        if (outageModeUntilMs == 0L && !breakerHalfOpen) return
-        outageModeUntilMs = 0L
-        consecutiveOutageOpens = 0
-        breakerHalfOpen = false
-        recordHealingAction("upstream_outage_closed")
-    }
-
-    fun isGlobalOutageActive(): Boolean = System.currentTimeMillis() < outageModeUntilMs
+    fun isGlobalOutageActive(): Boolean = outageBreaker.isLockedOut()
 
     /** True when mirrors look unhealthy enough to prefer stale-good over a long resolve. */
     private fun likelyUpstreamDegraded(): Boolean {
-        if (consecutiveOutageOpens > 0) return true
-        if (deadMirrors.isNotEmpty()) return true
-        if (lastUpstreamSuccessMs <= 0L && mirrorFailureCounts.isNotEmpty()) return true
+        if (outageBreaker.state() != GlobalOutageBreaker.State.CLOSED) return true
+        if (mirrorHealth.deadCount() > 0) return true
+        if (lastUpstreamSuccessMs <= 0L && mirrorHealth.hasFailures()) return true
         return false
     }
 
-    fun outageRemainingMs(): Long = (outageModeUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+    fun outageRemainingMs(): Long = outageBreaker.remainingMs()
 
     fun shouldSuppressRestartForOutage(): Boolean = isGlobalOutageActive() || lastServedFromStaleCache
 
     fun reportHealthyStart() {
         lastServedFromStaleCache = false
-        clearGlobalOutageIfOpen()
     }
 
     fun wasLastServeFromStaleCache(): Boolean = lastServedFromStaleCache
-
-    private fun loadDiskCache() {
-        val raw = prefs.getString("channels_json", null) ?: return
-        try {
-            val root = JSONObject(raw)
-            val rows = root.getJSONArray("channels")
-            val parsed = buildList {
-                for (index in 0 until rows.length()) {
-                    val row = rows.getJSONObject(index)
-                    val id = row.optString("id")
-                    val name = row.optString("name")
-                    val tvgId = row.optString("tvg_id").takeIf { it.isNotBlank() }
-                        ?: epgChannelMapper?.tvgIdFor(id, name)
-                    val cachedLogo = row.optString("logo").takeIf { it.isNotBlank() }
-                    val cachedEmbedUrl = row.optString("embed_url").takeIf { it.isNotBlank() }
-                    if (id.isNotBlank() && name.isNotBlank()) {
-                        cachedEmbedUrl?.let { url ->
-                            synchronized(healingLock) {
-                                channelEmbedUrls[id] = url
-                            }
-                        }
-                        add(channelFromRow(id, name, tvgId, cachedLogo, cachedEmbedUrl, fastPath = true))
-                    }
-                }
-            }
-            if (parsed.isNotEmpty()) {
-                channels = parsed
-                channelRevision++
-            }
-            activeBaseUrl = root.optString("base_url", environment.effectiveDlhdBaseUrl())
-            lastChannelRefreshMs = root.optLong("saved_at", 0L)
-        } catch (_: Exception) {
-            // Ignore corrupt cache.
-        }
-    }
-
-    private fun channelFromRow(
-        channelId: String,
-        channelName: String,
-        cachedTvgId: String? = null,
-        cachedLogo: String? = null,
-        cachedEmbedUrl: String? = null,
-        fastPath: Boolean = false,
-    ): Channel {
-        val id = channelId.trim()
-        val upstreamName = channelName.trim().replace("#", "")
-        val name = channelNameOverrides.nameFor(id, upstreamName)
-        val tags = channelMetaStore?.tagsFor(upstreamName).orEmpty()
-            .ifEmpty { channelMetaStore?.tagsFor(name).orEmpty() }
-        val mappedId = epgChannelMapper?.tvgIdFor(id, upstreamName)
-            ?: epgChannelMapper?.tvgIdFor(id, name)
-        val tvgId = mappedId?.takeIf { it.isNotBlank() }
-            ?: cachedTvgId?.takeIf { it.isNotBlank() }
-            ?: if (fastPath) null else tvgIdResolver?.resolve(name, groupTitle = tags.firstOrNull())?.tvgId
-        val logo = cachedLogo?.takeIf { logoResolver?.isPersistedRemoteLogo(it) == true }
-        return Channel(
-            id = id,
-            name = name,
-            tags = tags,
-            tvgId = tvgId,
-            logo = logo,
-            embedUrl = cachedEmbedUrl?.takeIf { it.isNotBlank() },
-        )
-    }
-
-    private fun saveDiskCache() {
-        if (channels.isEmpty()) return
-        val channelsArray = org.json.JSONArray()
-        channels.forEach { channel ->
-            val row = JSONObject()
-                .put("id", channel.id)
-                .put("name", channel.name)
-                .put("tvg_id", channel.tvgId)
-            channel.embedUrl?.takeIf { it.isNotBlank() }?.let { row.put("embed_url", it) }
-            channel.logo?.takeIf { it.isNotBlank() }?.let { row.put("logo", it) }
-            channelsArray.put(row)
-        }
-        val payload = JSONObject()
-            .put("saved_at", System.currentTimeMillis())
-            .put("base_url", activeBaseUrl)
-            .put("channels", channelsArray)
-        prefs.edit().putString("channels_json", payload.toString()).apply()
-    }
-
-    companion object {
-        private const val TAG = "DaddyLiveClient"
-    }
 
     private fun embedReferer(host: String): String? {
         val trimmed = host.trim()
@@ -1400,6 +962,18 @@ class DaddyLiveClient(
             trimmed.trimEnd('/') + "/"
         } else {
             "https://${trimmed.trimEnd('/')}/"
+        }
+    }
+
+    companion object {
+        private const val TAG = "DaddyLiveClient"
+
+        private fun buildTurnstileProvider(context: Context, client: OkHttpClient): TurnstileTicketProvider {
+            if (!GatewayConfig.HEADLESS_TURNSTILE_ENABLED || !HeadlessTurnstileTicketProvider.isSupported(context)) {
+                Log.w(TAG, "Headless Turnstile unavailable; using UnavailableTurnstileTicketProvider")
+                return UnavailableTurnstileTicketProvider
+            }
+            return HeadlessTurnstileTicketProvider(context, HttpPageTicketClient(client))
         }
     }
 }

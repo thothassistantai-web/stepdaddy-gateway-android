@@ -7,6 +7,29 @@ Versioning follows [Semantic Versioning](https://semver.org/) for `versionName` 
 
 ## [Unreleased]
 
+## [3.0.84] - 2026-12-06
+
+### Fixed
+
+- **Global 503 lockout from Turnstile** — Turnstile / playlist-token / page-ticket failures no longer count as mirror timeouts or breaker strikes; the failing channel gets a 90s cooldown (stale or 504) instead.
+- **Unknown channel ids** (`00`, `999999`, non-numeric) answer 404 before any mirror fetch and never count against a mirror.
+- **Lockout recovery** — global lockout only arms when the mirror API probe fails on every mirror; backoff starts at 10s and is capped at 60s; one half-open probe after backoff; the first real stream or canary success closes it for all channels.
+- **"Service active but HTTP down" loop** — the service restarts its own HTTP server when the port is closed; slow-but-listening `/health` (GC pause) is no longer treated as down; start-helper nudges throttled, no trampoline while the service is alive.
+- **Heap churn** — stale-good disk cache purge no longer parses whole playlists to read timestamps.
+- **False mirror strikes on slow hubs** — once a mirror's watch page answers, a slow hub/m3u8 walk is a channel-specific timeout, not a mirror strike.
+- **Solver starvation** — background resolves (zap prewarm, boot warmup, event monitor, canaries) never solve Turnstile and are skipped while a user stream is active; solver pause after 3 consecutive failures cut from 10 min to 60s.
+- **Turnstile redeem 403** — widget renders with `action: "watch"`; playlist-token exchange uses `tk`.
+
+### Added
+
+- **Headless Turnstile solver** — app-private VirtualDisplay WebView (no overlay, no visible activity, no `SYSTEM_ALERT_WINDOW`); shared page ticket cached ~2 min; 22s hard timeout; max 1 concurrent.
+- **Serial boot warmup** after HTTP bind (stale-good + prewarm list, one channel at a time, yields to playback).
+
+### Changed
+
+- **Runtime-tune pack v18** — 20s master/VOD cache (live media stays 2.5s), 4 upstream slots, 8s mirror attempt, hedged race off, outage breaker 10s→60s cap, Turnstile channel cooldown 90s. Code defaults match the pack.
+- Suite version **3.0.84** / **30084**.
+
 ## [3.0.81] - 2026-12-05
 
 ### Fixed

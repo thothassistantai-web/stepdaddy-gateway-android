@@ -2,11 +2,13 @@ package com.thothassistant.stepdaddy.gateway.routes
 
 import com.thothassistant.stepdaddy.gateway.GatewayEnvironment
 import com.thothassistant.stepdaddy.gateway.diagnostics.StreamDiagnostics
+import com.thothassistant.stepdaddy.gateway.upstream.ChannelNotFoundException
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveClient
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveErrorClassifier
 import com.thothassistant.stepdaddy.gateway.upstream.DaddyLiveErrorClass
 import com.thothassistant.stepdaddy.gateway.upstream.HlsErrorManifest
 import com.thothassistant.stepdaddy.gateway.upstream.StreamHealingPolicy
+import com.thothassistant.stepdaddy.gateway.upstream.UserStreamActivity
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -61,7 +63,15 @@ class StreamRoutes(
             return
         }
         val id = channelId.trim()
-        if (id.isEmpty()) {
+        // Unknown / malformed ids ("00", "999999", "abc") → 404 before any mirror or hub fetch.
+        if (!client.acceptsChannelId(id)) {
+            StreamDiagnostics.recordResolve(
+                channelId = id.take(32),
+                httpStatus = 404,
+                latencyMs = 0L,
+                ok = false,
+                detail = "not_found:unknown_channel_id",
+            )
             respondStreamError(
                 call,
                 hlsErrors = hlsErrors,
@@ -70,6 +80,7 @@ class StreamRoutes(
             )
             return
         }
+        UserStreamActivity.touch()
         val t0 = System.currentTimeMillis()
         try {
             val playlist = withContext(Dispatchers.IO) {
@@ -152,6 +163,20 @@ class StreamRoutes(
             )
         } catch (exc: CancellationException) {
             throw exc
+        } catch (_: ChannelNotFoundException) {
+            StreamDiagnostics.recordResolve(
+                channelId = id,
+                httpStatus = 404,
+                latencyMs = System.currentTimeMillis() - t0,
+                ok = false,
+                detail = "not_found:unknown_channel_id",
+            )
+            respondStreamError(
+                call,
+                hlsErrors = hlsErrors,
+                status = HttpStatusCode.NotFound,
+                message = "channel not found",
+            )
         } catch (_: IndexOutOfBoundsException) {
             client.noteStreamFailure(id, IllegalStateException("stream_not_found"))
             StreamDiagnostics.recordResolve(

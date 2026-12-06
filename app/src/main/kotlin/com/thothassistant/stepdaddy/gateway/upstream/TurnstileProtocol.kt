@@ -46,6 +46,12 @@ data class PageTicket(
 /** Produces a Turnstile widget token from a real browser/WebView challenge flow. */
 interface TurnstileTicketProvider {
     suspend fun obtain(siteKey: String, pageUrl: String): TurnstileTicket
+
+    /**
+     * Providers that own a browser context can solve AND redeem inside it (same cookie jar
+     * and UA as the widget). Returns null when unsupported — caller then redeems over HTTP.
+     */
+    suspend fun obtainPageTicket(challenge: DembedChallenge, pageUrl: String): PageTicket? = null
 }
 
 /** Explicit default: Android's HTTP stack cannot solve a browser challenge by itself. */
@@ -199,7 +205,7 @@ interface PlaylistTokenClient {
 }
 
 /**
- * Edge playlist-token exchange. Sends dembed page ticket as `ticket` query param only —
+ * Edge playlist-token exchange. Sends dembed page ticket as `tk` query param only —
  * never as `cf-turnstile-response` (that belongs on the redeem POST).
  */
 class HttpPlaylistTokenClient(
@@ -215,7 +221,8 @@ class HttpPlaylistTokenClient(
         val base = edgeBase.trimEnd('/').toHttpUrl()
         val url = base.newBuilder().addPathSegments("api/playlist-token")
             .addQueryParameter("slug", slug)
-            .addQueryParameter("ticket", ticket.value)
+            // daddy.min.js: `${EDGE}/api/playlist-token?slug=<CHANNEL>&tk=<page ticket>`
+            .addQueryParameter("tk", ticket.value)
             .build()
         val origin = CdnPlaylistAccess.origin(referer)
         val ua = ticket.userAgent?.takeIf { it.isNotBlank() } ?: GatewayConfig.USER_AGENT
@@ -252,6 +259,7 @@ object StreamResolver {
         m3u8Url.toHttpUrl().newBuilder()
             .removeAllQueryParameters("t")
             .removeAllQueryParameters("ticket")
+            .removeAllQueryParameters("tk")
             .removeAllQueryParameters("_")
             .addQueryParameter("t", token.value)
             .addQueryParameter("_", System.currentTimeMillis().toString())
@@ -273,4 +281,6 @@ object DembedBootstrapSitekeyExtractor {
             Regex("const\\s+CHANNEL\\s*=", RegexOption.IGNORE_CASE).containsMatchIn(html) &&
             Regex("const\\s+EDGE\\s*=", RegexOption.IGNORE_CASE).containsMatchIn(html) &&
             Regex("const\\s+CHAL\\s*=", RegexOption.IGNORE_CASE).containsMatchIn(html)
+
+    fun matchesVerifiedDembed(html: String): Boolean = isVerifiedDembedPlayer(html)
 }

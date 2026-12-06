@@ -55,6 +55,8 @@ class TurnstileProtocolTest {
         )
         assertTrue(url.contains("t=fresh"))
         assertFalse(url.contains("t=old"))
-        assertFalse(url.contains("_=1"))
+        val cacheBusters = okhttp3.HttpUrl.Companion.run { url.toHttpUrl() }.queryParameterValues("_")
+        assertEquals(1, cacheBusters.size)
+        assertNotEquals("1", cacheBusters.single())
     }
 }

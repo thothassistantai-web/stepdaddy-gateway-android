@@ -11,9 +11,11 @@ import org.junit.Test
 class LivePlaylistCacheTtlTest {
     @Test
     fun streamCacheTtlStaysUnderSegmentWindow() {
-        // Typical DaddyLive targetduration ≈ 4s; keep coalesce window << 3× that.
-        assertTrue(GatewayConfig.STREAM_CACHE_TTL_MS <= 5_000L)
-        assertTrue(GatewayConfig.UPSTREAM_CACHE_TTL_MS <= 5_000L)
+        // Live media playlists use the short LIVE TTL (targetduration ≈ 4s);
+        // masters / VOD (runtime-tune v18) may coalesce for ~20–30s.
+        assertTrue(GatewayConfig.LIVE_PLAYLIST_CACHE_TTL_MS <= 5_000L)
+        assertTrue(GatewayConfig.STREAM_CACHE_TTL_MS in 5_000L..30_000L)
+        assertTrue(GatewayConfig.UPSTREAM_CACHE_TTL_MS <= 30_000L)
         // Mid-play timeout fallback needs ~45s so one slow mirror walk does not 504.
         assertTrue(GatewayConfig.STALE_STREAM_TTL_MS <= 60_000L)
         assertTrue(GatewayConfig.UPSTREAM_STALE_TTL_MS <= 60_000L)

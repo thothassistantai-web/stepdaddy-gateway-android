@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -15,6 +16,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.thothassistant.stepdaddy.gateway.network.LoopbackHttp
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -56,7 +58,9 @@ object GatewayStartHelper {
             GatewayHealth.setReadinessPhase(GatewayHealth.ReadinessPhase.READY)
             return true
         }
-        if (environment.serverRunning) {
+        // Slow /health (GC pause, busy CIO loop) with the port still accepting is NOT "down" —
+        // clearing state here made the helper restart-loop a live server every 2s.
+        if (environment.serverRunning && isGatewayPortListening(environment) != true) {
             environment.clearBootStaleState()
         }
         GatewayHealth.setReadinessPhase(
@@ -95,9 +99,13 @@ object GatewayStartHelper {
         while (SystemClock.elapsedRealtime() < deadline) {
             if (!ServerService.isServiceActive) {
                 startIfNeeded(appContext, "ensureGatewayReady-retry")
-            } else if (!GatewayHealth.probeReadiness(appContext).healthOk) {
+            } else if (
+                !GatewayHealth.probeReadiness(appContext).healthOk &&
+                isGatewayPortListening(environment) == false
+            ) {
+                // Service alive, port closed: the service restarts its own HTTP server.
+                // No trampoline activity while the FGS is alive (nudge is throttled).
                 nudgeRunningService(appContext)
-                launchBootStartActivity(appContext, "ensureGatewayReady")
             }
 
             val snapshot = GatewayHealth.probeReadiness(appContext)
@@ -153,9 +161,16 @@ object GatewayStartHelper {
             onGatewayHealthy(appContext)
             return StartResult.ALREADY_RUNNING
         }
-        if (ServerService.isServiceActive && !environment.serverRunning) {
-            Log.w(TAG, "Service active but HTTP down; nudging startGateway ($source)")
-            nudgeRunningService(appContext)
+        if (ServerService.isServiceActive) {
+            if (isGatewayPortListening(environment) == true) {
+                Log.i(TAG, "Service active and HTTP port accepting (slow /health); not restarting ($source)")
+                environment.serverRunning = true
+                return StartResult.ALREADY_RUNNING
+            }
+            if (!environment.serverRunning) {
+                Log.w(TAG, "Service active but HTTP down; asking service to restart HTTP server ($source)")
+                nudgeRunningService(appContext)
+            }
         }
 
         val fgsResult = tryStartForegroundService(appContext, source)
@@ -236,7 +251,17 @@ object GatewayStartHelper {
         Log.i(TAG, "Scheduled deferred WorkManager catchup at 2m")
     }
 
+    /** null when called on the main thread (no blocking socket I/O there). */
+    private fun isGatewayPortListening(environment: GatewayEnvironment): Boolean? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        return LoopbackHttp.isPortListening(environment.port)
+    }
+
     private fun nudgeRunningService(context: Context) {
+        val now = SystemClock.elapsedRealtime()
+        val last = lastNudgeElapsedMs.get()
+        if (last > 0L && now - last < NUDGE_MIN_INTERVAL_MS) return
+        if (!lastNudgeElapsedMs.compareAndSet(last, now)) return
         runCatching {
             context.startService(
                 Intent(context, ServerService::class.java).apply {
@@ -473,6 +498,8 @@ object GatewayStartHelper {
     private const val DEFAULT_READY_TIMEOUT_MS = 120_000L
     private const val DEFAULT_READY_POLL_MS = 2_000L
     private const val STABLE_READY_PROBES = 2
+    private const val NUDGE_MIN_INTERVAL_MS = 10_000L
+    private val lastNudgeElapsedMs = AtomicLong(0L)
     private val ALARM_DELAYS_MS = longArrayOf(
         3_000, 8_000, 15_000, 30_000, 60_000, 120_000, 240_000,
     )

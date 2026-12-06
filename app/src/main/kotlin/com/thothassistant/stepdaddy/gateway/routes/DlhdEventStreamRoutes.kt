@@ -318,6 +318,7 @@ class DlhdEventStreamRoutes(
                 channelId = channelId,
                 useProxy = true,
                 apiUrl = environment.loopbackBase(),
+                allowUnlisted = true,
             )
         }
 
